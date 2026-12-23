@@ -54,11 +54,11 @@ Vision keeps all trade notes, reviews, accounts, and plugin settings offline ins
   - If you configure TradingView credentials/API settings, Vision communicates with your configured endpoint (`https://tv.api.tradingview.com` or your saved endpoint) using your API key.
 - **Economic calendar (optional):**
   - **ForexFactory** (`https://nfs.faireconomy.media/ff_calendar_thisweek.json`) is fetched at most once per day when the calendar view/sidebar widget is used.
-- **TrueVision › News (only when you open the News tab):**
-  - The Forex Factory calendar above, and public headline feeds from **Bloomberg** (`https://feeds.bloomberg.com`), **CNBC** (`https://www.cnbc.com`), **MarketWatch** (`https://feeds.content.dowjones.io`), **BBC** (`https://feeds.bbci.co.uk`), the **Federal Reserve** (`https://www.federalreserve.gov`) and **Reuters** headlines through **Google News** (`https://news.google.com`). Nothing from your journal is sent.
+- **TrueVision › News (when News opens, then every 15 minutes while it is on screen; TrueVision opens on News when no key is set):**
+  - The Forex Factory calendar above, and public headline feeds from **Bloomberg** (`https://feeds.bloomberg.com`), **CNBC** (`https://www.cnbc.com`), **MarketWatch** (`https://feeds.content.dowjones.io`), **BBC** (`https://feeds.bbci.co.uk`), the **Federal Reserve** (`https://www.federalreserve.gov`) and **Reuters**, **Bloomberg** and other headlines through **Google News** (`https://news.google.com`). Nothing from your journal is sent.
 - **TrueVision (optional):**
   - If you enter a TrueVision server and key in **Settings**, the TrueVision screen and the day's plan request market data from that server, sending your key.
-  - If you enter a TrueVision Orderflow API key in **Settings**, the **Order flow** tab and the **Flow** tab of NQ and ES trades request market data from `https://trtrade1.xyz`, sending that key. The Order flow tab refreshes about once a minute while it is on screen, and reads the VIX from Yahoo Finance.
+  - If you enter a TrueVision Orderflow API key in **Settings**, the **Plan** and **Order flow** pages, the options **Brief** and the **Flow** tab of NQ and ES trades request market data from `https://trtrade1.xyz`, sending that key. Plan and Order flow refresh about once a minute while they are on screen, and reads the VIX from Yahoo Finance.
 - **Media, cover art & lyrics in Study / Music / Backgrounds (optional):**
   - **YouTube** (`https://www.youtube.com/oembed`, `https://i.ytimg.com`), **SoundCloud** (`https://soundcloud.com/oembed`), and **TikTok** (`https://www.tiktok.com/oembed`) public oEmbed/thumbnail endpoints when you paste a video or track link.
   - **Radio Browser** (`https://de1.api.radio-browser.info`) when browsing study radio stations.
