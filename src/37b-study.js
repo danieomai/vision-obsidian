@@ -71,11 +71,3 @@ function studyQuote(today) {
   return STUDY_QUOTES[((n % STUDY_QUOTES.length) + STUDY_QUOTES.length) % STUDY_QUOTES.length];
 }
 
-/** The thinkers behind the lines, as coins on the study row: [name, initials]. Hovering one shows that thinker's line. */
-const STUDY_THINKERS = [['Marcus Aurelius', 'M'], ['Epictetus', 'E'], ['Seneca', 'S'], ['Edwin Lefèvre', 'L']];
-/** `name`'s line for `today`: one of theirs a day, turning like the day's line does. */
-function thinkerQuote(name, today) {
-  const theirs = STUDY_QUOTES.filter(([, by]) => by.startsWith(name));
-  const n = Math.floor(new Date(`${today}T12:00:00`).getTime() / 86400000);
-  return theirs[(((n + name.length) % theirs.length) + theirs.length) % theirs.length];
-}

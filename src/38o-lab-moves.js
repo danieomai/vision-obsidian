@@ -1,8 +1,8 @@
 // ---------- Vision: the moves "by place" ----------
 // A screen change pops up an opaque black panel from the pressed tab, with the screen's name in white, and retracts upward; a tab inside a screen slides its content toward the new tab under a sliding underline; a calendar day and a journal card grow into what they open (View
 // Transitions); a period change draws in place. Wraps smoothly (09) once, JournalView.toggleDetail/closeDetail (23d) and
-// DayReviewModal.open (22). Vision/Liquid with full motion only.
-const labFits = () => typeof document !== 'undefined' && !!document.body && isLiquid() && !labStill();
+// DayReviewModal.open (22). With full motion only.
+const labFits = () => lookOn() && !labStill();
 
 /** Which way a tab's content comes from: toward the new tab's side (-24px for a lower index, 24px for a higher). */
 const labSlide = (from, to) => (from < 0 || to < 0 || from === to ? 0 : to < from ? -24 : 24);
@@ -16,6 +16,8 @@ let labCurtainOn = null;
 let labCurtainDone = null; // the running curtain's end
 let labCurtainNext = null; // a press during a curtain: the newest screen's draw, which the running curtain draws in place of the older one
 const labWait = (ms) => new Promise((done) => window.setTimeout(done, ms));
+/** A request with a limit: rejects when `job` has not answered in `ms`, so nothing is left waiting on it for ever. */
+const labWithin = (job, ms) => Promise.race([job, labWait(ms).then(() => { throw new Error('timeout'); })]);
 /** An animation's end, but never later than its length plus a margin (a hidden window may not draw frames). */
 const labEnd = (anim, ms) => Promise.race([anim.finished.catch(() => {}), labWait(ms + 120)]);
 
@@ -41,7 +43,7 @@ let TVJ_GOING = null; // { name, at }: where a command or a side panel is headin
 /** The screen an open is heading to, in the user's language; '' when the bar has no name for it (the drawn screen is asked then). */
 function labCurtainGoing(type, dashTab) {
   const label = type === VIEW_TYPE && (dashTab === 'analytics' || dashTab === 'calendar') ? (dashTab === 'analytics' ? 'Analytics' : 'Calendar')
-    : (navScreens(true).find(([t]) => t === type) || [])[1];
+    : (navScreens().find(([t]) => t === type) || [])[1];
   return label ? tx(label) : '';
 }
 
@@ -66,9 +68,77 @@ function labCurtain(update, kind) {
   labCurtainDone = done;
   return done;
 }
+const LAB_THEME_ENTER = {
+  liquidApplePro: { frames: [{ opacity: 0, transform: 'scale(0.99) translateY(5px)' }, { opacity: 1, transform: 'none' }], opts: { duration: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'backwards' }, tabMs: 240, tabEase: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+  liquidCursor: { frames: [{ opacity: 0, transform: 'translateX(8px)' }, { opacity: 1, transform: 'none' }], opts: { duration: 160, easing: 'cubic-bezier(0.2, 0.9, 0.3, 1)', fill: 'backwards' }, tabMs: 160, tabEase: 'cubic-bezier(0.2, 0.9, 0.3, 1)' },
+  liquidMonopo: { frames: [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], opts: { duration: 380, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'backwards' }, tabMs: 320, tabEase: 'cubic-bezier(0.16, 1, 0.3, 1)' },
+  liquidVisionPriority: { frames: [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], opts: { duration: 300, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'backwards' }, tabMs: 240, tabEase: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+};
+function labThemeScreenEnter(themeId) {
+  const cfg = LAB_THEME_ENTER[themeId];
+  if (!cfg || labStill()) return;
+  const target = document.querySelector('.mod-root .workspace-leaf.mod-active .tvj-dashboard');
+  if (target && typeof target.animate === 'function') {
+    try { target.animate(cfg.frames, cfg.opts); } catch { /* ignore animation errors */ }
+  }
+}
+
+/** monopo and Vision Pro Ultra Max: the old page leaves while the new one comes in, with the bar holding still (looks in styles.css, data-vt-move).
+ *  A press during the move ends it at once, and a slow screen moves after a quarter of a second and fills in as it comes. */
+const LAB_THEME_MOVE = { liquidMonopo: 'monopo', liquidApplePro: 'apple' };
+/** The headline each theme brings in after its page: out of a mask, or into focus (uberdesigner's Mask Reveal and Focus Reveal, shortened). */
+const LAB_THEME_TITLE = {
+  liquidMonopo: { on: '.vb-mp-title, .tvj-lq-pagetitle', opts: { duration: 760, delay: 140, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'backwards' },
+    frames: [{ transform: 'translateY(105%) rotate(3deg)', clipPath: 'inset(-12% 0 105% 0)', transformOrigin: 'left' }, { transform: 'none', clipPath: 'inset(-12% 0 -25% 0)', transformOrigin: 'left' }] },
+  liquidApplePro: { on: '.rf-apple-headline, .vb-ap-prodname, .tvj-lq-pagetitle', opts: { duration: 620, delay: 40, easing: 'cubic-bezier(0.45, 0, 0.55, 1)', fill: 'backwards' },
+    frames: [{ opacity: 0.15, filter: 'blur(0.2em)', transform: 'scale(1.04)' }, { opacity: 1, filter: 'blur(0)', transform: 'none' }] },
+};
+function labThemeTitle(theme) {
+  const cfg = LAB_THEME_TITLE[theme], page = labPage();
+  const title = cfg && page && [...page.querySelectorAll(cfg.on)].find((el) => el.offsetParent);
+  if (title && title.animate) title.animate(cfg.frames, cfg.opts);
+}
+async function labThemeGo(update, theme) {
+  if (theme === TL_THEME) return tlGo(update);
+  const root = document.documentElement, look = LAB_THEME_MOVE[theme];
+  if (!look || labStill() || !document.startViewTransition || root.dataset.tvjMove || root.dataset.vtMove || document.getElementById('tvj-intro')) {
+    const now = await labPlaceBase(update, 'still');
+    labThemeScreenEnter(theme);
+    return now;
+  }
+  let drawn = Promise.resolve();
+  root.style.setProperty('--vt-floor', getComputedStyle(document.body).getPropertyValue('--tvj-bg').trim() || '#000000');
+  root.dataset.vtMove = look;
+  const move = document.startViewTransition(() => {
+    drawn = Promise.resolve().then(() => labPlaceBase(update, 'still'));
+    drawn.catch(() => {});
+    return Promise.race([drawn.catch(() => {}), labWait(250)]);
+  });
+  // the browser gives a press during the move to no one: the move ends and the press goes to what is under it
+  let missed = null;
+  const skip = (e) => { if (e.type === 'pointerdown' && e.target === root) missed = [e.clientX, e.clientY]; move.skipTransition(); };
+  document.addEventListener('pointerdown', skip, { capture: true, once: true });
+  document.addEventListener('keydown', skip, { capture: true, once: true });
+  move.ready.then(() => labThemeTitle(theme), () => {});
+  move.finished.catch(() => {}).then(() => {
+    document.removeEventListener('pointerdown', skip, true);
+    document.removeEventListener('keydown', skip, true);
+    delete root.dataset.vtMove;
+    const at = missed && document.elementFromPoint(missed[0], missed[1]), hit = at && at.closest('button, a, [role="button"]');
+    if (hit) hit.click();
+  });
+  await move.updateCallbackDone.catch(() => {});
+  return drawn;
+}
+
 async function labCurtainRun(update, kind) {
   const leaf = document.querySelector('.mod-root .workspace-leaf.mod-active .workspace-leaf-content');
   const rect = leaf && leaf.getBoundingClientRect();
+  const activeTheme = document.body && document.body.getAttribute && document.body.getAttribute('data-tvj-theme');
+  // The black Accordion curtain belongs to canonical Vision (liquidMidnight); curated themes use their own GPU page-enter transitions.
+  if (activeTheme && activeTheme !== 'liquidMidnight' && activeTheme !== 'auto') {
+    return labThemeGo(update, activeTheme);
+  }
   if (labCurtainOn) return labPlaceBase(update, 'still'); // the previous curtain is still retracting: a cross-fade now would run over it and swallow clicks (a View Transition takes the page's hit-testing)
   if (!rect || rect.width < 40 || rect.height < 40 || !document.body.createDiv) return labPlaceBase(update, kind);
   if (document.getElementById && document.getElementById('tvj-intro')) return labPlaceBase(update, 'still'); // the intro is the only thing on screen: draw under it
@@ -90,7 +160,7 @@ async function labCurtainRun(update, kind) {
   try {
     word.animate({ opacity: [0, 1], transform: ['translateY(14px) scale(0.96)', 'none'] }, { duration: 340, delay: 60, easing: labEase, fill: 'backwards' });
     await labEnd(el.animate({ clipPath: [from, 'inset(0px)'] }, { duration: 420, easing: labEase, fill: 'forwards' }), 420);
-    el.style.clipPath = 'inset(0px)';
+    el.addClass('is-down'); el.style.removeProperty('clip-path');
     const drawn = Promise.resolve().then(() => { const now = labCurtainNext || update; labCurtainNext = null; return labPlaceBase(now, 'still'); });
     drawn.catch(() => {});
     try { result = await Promise.race([drawn, labWait(1500)]); } catch (e) { failed = e; }
@@ -128,9 +198,12 @@ async function labTab(update, kind) {
   const side = tabs1.length === tabs.length ? labSlide(from, to) : 0;
   if (!side) return out;
   // what sits below the row (at every level up to the page) comes in from the new tab's side
+  const themeCfg = LAB_THEME_ENTER[document.body && document.body.getAttribute && document.body.getAttribute('data-tvj-theme')];
+  const tabMs = themeCfg ? themeCfg.tabMs : 320;
+  const tabEase = themeCfg ? themeCfg.tabEase : labOut;
   for (let el = row1; el && el !== now; el = el.parentElement) {
     for (let s = el.nextElementSibling; s; s = s.nextElementSibling) {
-      if (s.animate) s.animate({ opacity: [0, 1], transform: [`translateX(${side}px)`, 'none'] }, { duration: 320, easing: labOut, fill: 'backwards' });
+      if (s.animate) s.animate({ opacity: [0, 1], transform: [`translateX(${side}px)`, 'none'] }, { duration: tabMs, easing: tabEase, fill: 'backwards' });
     }
   }
   // the underline starts under the old tab and slides to the new one, then fades
@@ -138,16 +211,48 @@ async function labTab(update, kind) {
   const here = labRelRect(tabs1[to], row1);
   const line = row1.createSpan({ cls: 'tvj-lab-under', attr: { 'aria-hidden': 'true' } });
   Object.assign(line.style, { left: `${here.left}px`, width: `${here.width}px` });
-  line.animate({ transform: [labUnderFrom(old, here), 'none'] }, { duration: 300, easing: labEase }).finished
+  line.animate({ transform: [labUnderFrom(old, here), 'none'] }, { duration: themeCfg ? Math.min(300, tabMs + 20) : 300, easing: themeCfg ? tabEase : labEase }).finished
     .then(() => line.animate({ opacity: [1, 0] }, { duration: 300, delay: 200, fill: 'forwards' }).finished)
     .then(() => line.remove(), () => line.remove());
   return out;
 }
 
+// ----- a phone: the screens stand side by side, in the order of the tab bar -----
+// Phones run on light motion (no window pictures, no curtain), so a change of screen was a hard cut. Here only the page itself moves,
+// with opacity and transform: the old one goes, the new one comes in from the side its tab is on.
+const LAB_PHONE = { out: 80, in: 280, by: 32 };
+let labPhoneMove = 0; // the newest move; an older one lets go
+const labPhoneOk = () => lookOn() && onPhone() && motionLevel() === 'light' && MOTION_CHOICE !== 'light';
+/** The side the new screen comes from: 1 from the right, -1 from the left, 0 when it is the same tab. A screen with no tab (opened from More) counts as More, the last one. */
+function labPhoneSide(from, to, count) {
+  const last = Math.max(0, count - 1), a = from < 0 ? last : from, b = to < 0 ? last : to;
+  return b === a ? (to < 0 ? 1 : 0) : b > a ? 1 : -1;
+}
+async function labPhoneGo(update) {
+  const mine = ++labPhoneMove;
+  const tabs = [...document.querySelectorAll('.tvj-lq-dock .vk-dock-tab')];
+  const press = typeof TVJ_PRESS !== 'undefined' && TVJ_PRESS && Date.now() - TVJ_PRESS.at < 800 && TVJ_PRESS.el && TVJ_PRESS.el.closest ? TVJ_PRESS.el.closest('.vk-dock-tab') : null;
+  const side = labPhoneSide(tabs.findIndex((b) => b.classList.contains('is-on')), press ? tabs.indexOf(press) : -1, tabs.length);
+  if (press && !side) return labPlaceBase(update, 'still'); // the tab you are already on
+  const old = labPage();
+  let gone = null;
+  const free = () => { if (mine === labPhoneMove) document.body.classList.remove('tvj-phone-move'); };
+  labWait(700).then(free); // a slow screen shows itself as it fills in
+  try {
+    if (old && old.animate) { gone = old.animate({ opacity: [1, 0] }, { duration: LAB_PHONE.out, easing: 'ease-out', fill: 'forwards' }); await labEnd(gone, LAB_PHONE.out); }
+    document.body.classList.add('tvj-phone-move');
+    const result = await labPlaceBase(update, 'still');
+    const page = labPage();
+    holdStill(page); // its parts are there at once: the slide is the entrance
+    if (mine === labPhoneMove && page && page.animate) page.animate({ opacity: [0, 1], transform: [side ? `translateX(${side * LAB_PHONE.by}px)` : 'translateY(8px)', 'none'] }, { duration: LAB_PHONE.in, easing: labOut, fill: 'backwards' });
+    return result;
+  } finally { if (gone) gone.cancel(); free(); }
+}
+
 // ----- the one route: smoothly(update, kind) -----
 const labPlaceBase = smoothly;
 smoothly = function placed(update, kind = 'page') {
-  if (!labFits()) return labPlaceBase(update, kind);
+  if (!labFits()) return (kind === 'page' || kind === 'screen') && labPhoneOk() ? labPhoneGo(update) : labPlaceBase(update, kind);
   if (kind === 'tab') return labTab(update, kind);
   if ((kind === 'page' || kind === 'screen') && labPage()) return labCurtain(update, kind);
   return labPlaceBase(update, kind); // 'swap' and 'still' (a period or account change, a filter) draw in place
@@ -158,20 +263,21 @@ smoothly = function placed(update, kind = 'page') {
  *  cross-fade (the old picture stays under, the new one fades in over it fast), so glass never doubles its text. */
 async function labGrow(from, change, to) {
   const root = document.documentElement;
-  from.style.viewTransitionName = 'tvj-drill';
+  from.classList.add('tvj-vt-drill');
   root.setAttribute('data-tvj-lab-drill', '');
   let dest = null;
   try {
     const move = document.startViewTransition(() => {
-      from.style.viewTransitionName = '';
+      from.classList.remove('tvj-vt-drill');
       change();
       dest = to();
-      if (dest) dest.style.viewTransitionName = 'tvj-drill';
+      if (dest) dest.classList.add('tvj-vt-drill');
     });
+    move.ready.catch(() => {});
     await move.finished;
-  } catch (e) { /* the change itself has run; only the move is lost */ }
-  from.style.viewTransitionName = '';
-  if (dest) dest.style.viewTransitionName = '';
+  } catch { /* the change itself has run; only the move is lost */ }
+  from.classList.remove('tvj-vt-drill');
+  if (dest) dest.classList.remove('tvj-vt-drill');
   root.removeAttribute('data-tvj-lab-drill');
 }
 
@@ -214,7 +320,7 @@ DayReviewModal.prototype.open = function () {
   return labGrow(hit, () => {
     labDrilling = true;
     try { labDayOpen.call(this); } finally { labDrilling = false; }
-    if (this.modalEl) { this.modalEl.style.animation = 'none'; window.setTimeout(() => { if (this.modalEl) this.modalEl.style.animation = ''; }, 700); }
+    if (this.modalEl) { this.modalEl.addClass('tvj-no-entrance'); window.setTimeout(() => { if (this.modalEl) this.modalEl.removeClass('tvj-no-entrance'); }, 700); }
   }, () => this.modalEl);
 };
 

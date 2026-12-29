@@ -4,7 +4,7 @@
 function parseOutline(text) {
   const roots = [];
   const stack = []; // [{ indent, node }]
-  for (const raw of String(text).split('\n')) {
+  for (const raw of bodyLines(text)) {
     const m = raw.match(/^([ \t]*)[-*+]\s+(.*)$/);
     if (!m || !m[2].trim()) continue;
     const indent = m[1].replace(/\t/g, '    ').length;
@@ -20,22 +20,31 @@ function outlineToMarkdown(roots, depth = 0) {
   return roots.map((n) => `${'\t'.repeat(depth)}- ${n.text}\n${outlineToMarkdown(n.children, depth + 1)}`).join('');
 }
 
-/** Left-to-right tree layout: leaves take consecutive rows, a parent sits in the middle of its children. */
-function layoutTree(roots) {
-  const nodes = [];
-  let row = 0;
-  const place = (node, depth, parent) => {
-    const item = { node, depth, parent, row: 0 };
-    nodes.push(item);
-    if (!node.children.length) item.row = row++;
-    else {
-      const kids = node.children.map((c) => place(c, depth + 1, item));
-      item.row = (kids[0].row + kids[kids.length - 1].row) / 2;
+/** The note `content` with its tree replaced by `text` (outlineToMarkdown). Whatever else stands in it stays: its properties, headings, paragraphs
+ *  and pictures. Words between two branches keep their place, before the branch that came next (or, written further in, under the one
+ *  they belong to); when that branch is gone they go below the tree. */
+function outlineInto(note, text) {
+  return keepLineEnds(note, (content) => {
+    const front = (content.match(FRONT) || [''])[0], runs = [];
+    const trail = () => { const stack = []; return (line) => { const m = line.match(/^([ \t]*)[-*+]\s+(.*)$/); if (!m || !m[2].trim()) return ''; const indent = m[1].replace(/\t/g, '    ').length; while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop(); stack.push({ indent, text: m[2].trim() }); return stack.map((x) => x.text).join('\u0000'); }; };
+    let at = trail(), last = '', open = null;
+    for (const line of content.slice(front.length).split('\n')) {
+      const key = at(line);
+      if (key) { if (open) open.next = key; open = null; last = key; continue; }
+      if (!open) runs.push(open = { lines: [], prev: last, next: '' });
+      open.lines.push(line);
     }
-    return item;
-  };
-  roots.forEach((r) => place(r, 0, null));
-  return { nodes, rows: row, depth: Math.max(0, ...nodes.map((n) => n.depth)) + 1 };
+    const words = runs.filter((r) => r.lines.some((l) => l.trim()));
+    if (!words.length) return `${front}${text}`;
+    const tree = String(text || '').split('\n').filter((l) => l.trim()), before = tree.map(() => []), after = tree.map(() => []), below = [], keys = tree.map((at = trail(), (l) => at(l)));
+    let top = [];
+    for (const r of words) {
+      const under = r.prev && /^[ \t]/.test(r.lines.find((l) => l.trim())), next = r.next ? keys.indexOf(r.next) : -1, prev = keys.indexOf(r.prev);
+      if (!r.prev) top = r.lines; else if (under && prev >= 0) after[prev].push(...r.lines); else if (next >= 0) before[next].push(...r.lines); else below.push(...r.lines);
+    }
+    const out = [...top, ...tree.flatMap((l, i) => [...before[i], l, ...after[i]]), ...below].join('\n').replace(/\n+$/, '');
+    return `${front}${out}\n`;
+  });
 }
 
 /** The review questions as a tree, to see where each answer leads. */

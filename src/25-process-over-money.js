@@ -8,6 +8,6 @@ function processStats(trades) {
   const reviewed = list.filter((t) => t.reviewed);
   const clean = reviewed.filter((t) => !has(t));
   return { reviewed: reviewed.length, clean: clean.length, score: reviewed.length ? (clean.length / reviewed.length) * 100 : null,
-    cleanNet: sum(list.filter((t) => !has(t)).map(netPnl)), mistakeNet: sum(list.filter(has).map(netPnl)) };
+    cleanNet: sumPnl(list.filter((t) => !has(t))), mistakeNet: sumPnl(list.filter(has)) };
 }
 

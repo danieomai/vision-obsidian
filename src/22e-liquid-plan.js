@@ -1,4 +1,4 @@
-// ---------- Liquid: the day plan, as LiquidJournal's "Your plan" ----------
+// ---------- the day plan ----------
 // Assets, bias, how you feel, your head 1-10, levels, one rule (with a goal and what to avoid), and a short routine log.
 // It is filled in a draft and written to the day note's properties when you press Save plan.
 
@@ -16,12 +16,13 @@ function dayPlanFields(plugin, date, scope) {
 
 DayReviewModal.prototype.renderLqPlan = function (root) {
   const plugin = this.plugin;
-  const draft = this.planDraft || (this.planDraft = dayPlanFields(plugin, this.date, this.accountScope));
+  if (!this.planDraft) { const now = dayPlanFields(plugin, this.date, this.accountScope); this.planWas = planShape(now); this.stood.set('plan', { text: now }); }
+  const draft = this.planDraft || (this.planDraft = { ...(plugin.keptText(this.keptKey('plan')) || dayPlanFields(plugin, this.date, this.accountScope)) });
   const list = (k) => (Array.isArray(draft[k]) ? draft[k] : (draft[k] = []));
   const card = root.createDiv({ cls: 'tvj-card tvj-lq-plan' });
   const head = card.createDiv({ cls: 'tvj-lq-plan-head' });
   head.createDiv({ cls: 'tvj-lq-plan-title', text: tx('Your plan') });
-  const again = vkButton(head, tx('Start from last plan'), () => {
+  vkButton(head, tx('Start from last plan'), () => {
     // the newest earlier day that has a plan
     const dates = [...plugin.dayReviewDates(this.accountScope)].filter((d) => d < this.date).sort().reverse();
     for (const d of dates) {
@@ -102,17 +103,40 @@ DayReviewModal.prototype.renderLqPlan = function (root) {
   const foot = card.createDiv({ cls: 'tvj-options tvj-lq-plan-foot' });
   foot.createEl('button', { text: tx('Cancel') }).addEventListener('click', () => this.close());
   foot.createEl('button', { text: tx('Save plan'), cls: 'mod-cta' }).addEventListener('click', async () => {
-    const file = await plugin.ensureDayNote(this.date, this.accountScope);
-    await plugin.app.fileManager.processFrontMatter(file, (fm) => {
-      for (const k of PLAN_KEYS) {
-        const v = draft[k];
-        const empty = v === undefined || v === null || (typeof v === 'string' && !v.trim()) || (Array.isArray(v) && !v.length);
-        if (empty) delete fm[k]; else fm[k] = typeof v === 'string' ? v.trim() : v;
-      }
-    });
-    this.answers.bias = draft.bias || '';
+    await this.savePlan();
     this.planDraft = null;
-    notify(tx('Plan saved.'));
     this.close();
   });
+};
+
+// what of a plan would be written: an empty field and an empty list say nothing
+const planShape = (d) => JSON.stringify(PLAN_KEYS.map((k) => { const v = d[k]; return v === undefined || v === null || (Array.isArray(v) && !v.length) ? '' : typeof v === 'string' ? v.trim() : v; }));
+
+/** Writes a plan into the day note's properties, field by field (`meet`: see writeKept). */
+async function writeDayPlan(plugin, date, scope, typed, meet) {
+  const file = await plugin.ensureDayNote(date, scope);
+  await plugin.app.fileManager.processFrontMatter(file, (fm) => {
+    const none = (v) => v === undefined || v === null || (typeof v === 'string' && !v.trim()) || (Array.isArray(v) && !v.length);
+    const tidy = (v) => (none(v) ? undefined : typeof v === 'string' ? v.trim() : Array.isArray(v) ? v.map(String) : v), seen = meet.seen || {};
+    for (const k of PLAN_KEYS) {
+      const how = ['planAssets', 'planFeelings', 'routineHabits'].includes(k) ? 'list' : ['planLevels', 'planRule', 'planGoal', 'planAvoid'].includes(k) ? 'line' : 'pick';
+      const v = meet[how](tidy(fm[k]), tidy(typed[k]), tidy(seen[k]));
+      const empty = none(v);
+      if (empty) delete fm[k]; else fm[k] = typeof v === 'string' ? v.trim() : v;
+    }
+  });
+}
+
+DayReviewModal.prototype.savePlan = async function () {
+  const plugin = this.plugin;
+  const typed = { ...this.planDraft };
+  const saved = await plugin.writeKept(this.keptKey('plan'), typed, (meet) => writeDayPlan(plugin, this.date, this.accountScope, typed, meet), async () => dayPlanFields(plugin, this.date, this.accountScope), this.keptHow('plan'), this.stood.get('plan'));
+  this.answers.bias = typed.bias || '';
+  this.planWas = planShape(typed);
+  if (saved) notify(tx('Plan saved.'));
+};
+
+/** Done and "Review the day" keep a plan that was changed; Cancel, X and Escape leave it unsaved. */
+DayReviewModal.prototype.savePlanIfChanged = async function () {
+  if (this.planDraft && planShape(this.planDraft) !== this.planWas) await this.savePlan();
 };

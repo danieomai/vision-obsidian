@@ -5,6 +5,9 @@ class ThemedModal extends Modal {
   /** Redraws the dialog where you were: emptying it would otherwise send it back to the top. */
   keepScroll(draw) {
     const tops = [this.modalEl.scrollTop, this.contentEl.scrollTop];
+    // a redraw after the first: the heading must not play its entrance again (CSS: .tvj-redrawn)
+    if (this.drawnOnce) this.modalEl.addClass('tvj-redrawn');
+    this.drawnOnce = true;
     draw();
     this.modalEl.scrollTop = tops[0];
     this.contentEl.scrollTop = tops[1];
@@ -24,15 +27,17 @@ class ThemedModal extends Modal {
   }
   open() {
     this.modalEl.addClass('tvj-modal');
-    if (isLiquid()) vkModalSkin(this); // every Vision dialog wears the one kit shell
+    vkModalSkin(this); // every Vision dialog wears the one kit shell
     super.open();
-    // a dialog can land in another window (a popout, or Obsidian's own Settings window): give that window Vision's look and fonts too
+    // a dialog can land in another window (a popout, or Obsidian's own Settings window): give that window the true look and fonts too
     const doc = this.modalEl.ownerDocument;
     if (doc && doc !== document) { mirrorBodyTo(doc.body); mirrorFontsTo(doc); }
     this.stopLocalizing = keepLocalized(this.modalEl);
   }
   /** Close synchronously so a follow-up modal can open in the same click without racing a stale timer. */
   close() {
+    // Escape while a "Delete?" question is up answers the question and leaves this dialog as typed
+    if (document.querySelector && document.querySelector('.tvj-lab-ask:not(.is-leaving)')) return;
     if (this.stopLocalizing) {
       this.stopLocalizing();
       this.stopLocalizing = null;
@@ -43,22 +48,31 @@ class ThemedModal extends Modal {
 }
 
 /** A dialog's new step or tab rises in. Only what is inside moves, once: the box and its shadow stay still (a cross-fade of the
- *  whole dialog blinked the shadow). Only in Vision, at full motion. */
-function stepIn(modal) {
+ *  whole dialog blinked the shadow). Only at full motion. */
+let stepIn = function stepIn(modal) {
   const el = modal && modal.contentEl;
-  if (!el || !el.animate || !isLiquid() || motionLevel() !== 'full') return;
+  if (!el || !el.animate || !lookOn() || motionLevel() !== 'full') return;
   el.animate([{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 320, easing: 'cubic-bezier(0.32, 0.72, 0, 1)' });
-}
+};
 
 /** A dialog leaves as it came: a still copy of it fades away on top while the real one closes at once, so a click that
- *  closes one dialog and opens the next never waits or races. Only in Vision, at full motion. */
-function fadeOutDialog(modal) {
+ *  closes one dialog and opens the next never waits or races. Only at full motion. */
+let fadeOutDialog = function fadeOutDialog(modal) {
   const box = modal.containerEl;
-  if (!box || !box.cloneNode || !box.isConnected || !isLiquid() || (typeof motionLevel === 'function' && motionLevel() !== 'full')) return;
+  if (!box || !box.cloneNode || !box.isConnected || !lookOn() || (typeof motionLevel === 'function' && motionLevel() !== 'full')) return;
   const doc = box.ownerDocument, win = doc.defaultView || window;
   const ghost = box.cloneNode(true);
+  // keep the real container's layout (right-docked drawers, mobile keyboard-open top alignment, z-index) and dim on the leaving copy
+  const cs = win.getComputedStyle(box);
+  const dim = cs.getPropertyValue('--tvj-dim').trim();
+  if (dim) ghost.style.setProperty('--ghost-dim', dim);
+  ghost.style.justifyContent = cs.justifyContent;
+  ghost.style.alignItems = cs.alignItems;
+  ghost.style.padding = cs.padding;
+  if (cs.zIndex && cs.zIndex !== 'auto') ghost.style.zIndex = cs.zIndex;
   // not a dialog any more: nothing that looks for an open dialog, a field or a button can find it
   ghost.className = 'tvj-ghost';
+  if (cs.justifyContent === 'flex-end') ghost.dataset.tvjDrawer = 'right';
   ghost.setAttribute('aria-hidden', 'true');
   ghost.setAttribute('inert', '');
   for (const el of ghost.querySelectorAll('[id]')) el.removeAttribute('id');
@@ -66,28 +80,14 @@ function fadeOutDialog(modal) {
   const from = box.querySelectorAll('.modal, .modal-content'), to = ghost.querySelectorAll('.modal, .modal-content');
   from.forEach((el, i) => { if (to[i]) to[i].scrollTop = el.scrollTop; });
   win.setTimeout(() => ghost.remove(), 300);
-}
+};
 
-/** the parts of Style, in the order the Classic dialog draws them */
-const STYLE_PARTS = ['language', 'theme', 'monkeytype', 'pairs', 'accent', 'look', 'type', 'shape', 'metal', 'wallpaper'];
-
+/** What the Style dialog (LiquidStyleModal, 19b) is built on: a change saved and shown at once, and two parts it draws. */
 class StyleModal extends ThemedModal {
   constructor(app, plugin) {
     super(app);
     this.plugin = plugin;
   }
-  onOpen() {
-    this.render();
-  }
-  render() {
-    const { contentEl } = this;
-    contentEl.empty();
-    accentTitle(contentEl, 'h2', 'Style', undefined, 'Style');
-    this.buildStyle(contentEl, STYLE_PARTS);
-    contentEl.createDiv({ cls: 'tvj-options tvj-style-done' }).createEl('button', { text: 'Done', cls: 'mod-cta' }).addEventListener('click', () => this.close());
-  }
-  /** called before every change; Liquid's Appearance keeps the old values here for undo */
-  remember() {}
   async pick(key, value, also) {
     const settings = this.plugin.settings;
     this.remember();
@@ -101,213 +101,24 @@ class StyleModal extends ThemedModal {
       this.keepScroll(() => this.render());
     }, 'theme');
   }
-  /** draws the chosen parts of Style (see STYLE_PARTS) into host */
-  buildStyle(host, parts) {
+  /** draws one part of Style into host: 'language', 'wp-colour', 'wp-picture' or 'wp-shader' (the background's three) */
+  buildStyle(host, part) {
     const settings = this.plugin.settings;
-    const has = (part) => parts.includes(part);
     const section = (title) => {
       host.createDiv({ cls: 'tvj-style-label', text: title });
       return host.createDiv({ cls: 'tvj-swatches' });
     };
-    if (has('language')) {
-    const langs = section('Language');
-    langs.addClass('tvj-lang-row'); // words, not tiles: each button as wide as its name
-    for (const [id, label] of [['auto', 'Auto (Obsidian language)'], ['en', 'English'], ['vi', 'Tiếng Việt']]) {
-      const b = langs.createEl('button', { cls: `tvj-swatch ${settings.language === id ? 'is-active' : ''}` });
-      b.createSpan({ text: label });
-      b.addEventListener('click', () => this.pick('language', id));
-    }
-    }
-    if (has('theme')) {
-    const themes = section('Theme');
-    const themeBtn = (id, label, chip) => {
-      const b = themes.createEl('button', { cls: `tvj-swatch ${settings.theme === id ? 'is-active' : ''}` });
-      const c = b.createSpan({ cls: 'tvj-swatch-chip' });
-      if (chip) {
-        c.style.background = chip.bg;
-        c.createEl('i').style.background = chip.accent;
-      } else c.style.background = 'linear-gradient(90deg, #1e1e1e 50%, #ffffff 50%)';
-      b.createSpan({ text: label });
-      b.addEventListener('click', () => this.pick('theme', id));
-    };
-    themeBtn('auto', 'Auto (Obsidian)');
-    for (const [id, t] of Object.entries(THEMES)) if (!t.liquid) themeBtn(id, t.label, t);
-    }
-    if (has('monkeytype')) {
-    // Monkeytype's themes, each tile drawn in its own colours, with a search
-    host.createDiv({ cls: 'tvj-style-label', text: 'Monkeytype themes' });
-    const search = host.createEl('input', { type: 'search', cls: 'tvj-mt-search', attr: { placeholder: 'Search: olivia, botanical, laser, nord …', 'aria-label': 'Search Monkeytype themes' } });
-    search.value = this.mtQuery || '';
-    const gallery = host.createDiv({ cls: 'tvj-mt-gallery' });
-    const fillGallery = () => {
-      gallery.empty();
-      const q = search.value.trim().toLowerCase().replace(/[\s_-]+/g, ' ');
-      let shown = 0;
-      for (const name of Object.keys(MONKEYTYPE_THEMES)) {
-        const t = monkeytypeTheme(name);
-        if (q && !t.label.includes(q)) continue;
-        shown++;
-        const id = `mt:${name}`;
-        const b = gallery.createEl('button', { cls: `tvj-mt-theme${settings.theme === id ? ' is-active' : ''}`, attr: { title: t.label } });
-        b.style.background = t.bg;
-        b.style.color = t.text;
-        b.createSpan({ cls: 'tvj-mt-name', text: t.label });
-        const dots = b.createSpan({ cls: 'tvj-mt-dots' });
-        for (const color of [t.accent, t.muted, t.text]) dots.createEl('i').style.background = color;
-        b.addEventListener('click', () => { this.mtScroll = gallery.scrollTop; this.pick('theme', id); });
-      }
-      if (!shown) gallery.createEl('p', { cls: 'tvj-muted', text: 'No theme by that name.' });
-    };
-    search.addEventListener('input', () => { this.mtQuery = search.value; gallery.scrollTop = 0; fillGallery(); });
-    fillGallery();
-    gallery.scrollTop = this.mtScroll || 0;
-    }
-    if (has('pairs')) {
-    const pairs = section('Win / loss colours');
-    // your own win or loss colour wins over every pair (see applyStyle), so choosing a pair lets go of them
-    const ownPair = isLiquid() && (isHex(settings.winColour) || isHex(settings.lossColour) || this.customPair);
-    const pairBtn = (id, label, colors) => {
-      const b = pairs.createEl('button', { cls: `tvj-swatch ${!ownPair && settings.pair === id ? 'is-active' : ''}` });
-      const dots = b.createSpan({ cls: 'tvj-swatch-dots' });
-      for (const color of colors) dots.createEl('i').style.background = color;
-      b.createSpan({ text: label });
-      b.addEventListener('click', () => { this.customPair = false; this.pick('pair', id, isLiquid() ? { winColour: '', lossColour: '' } : null); });
-    };
-    pairBtn('auto', 'Auto', isLiquid() ? ['var(--tvj-up)', 'var(--tvj-down)'] : ['var(--color-green)', 'var(--color-red)']); // Liquid's Auto is its own green and red
-    const current = themeOf(settings.theme);
-    if (current && current.error) pairBtn('theme', 'From theme', [current.accent, current.error]);
-    for (const [id, x] of Object.entries(PAIRS)) pairBtn(id, x.label, [x.up, x.down]);
-    if (isLiquid()) {
-      const css = window.getComputedStyle(document.body), under = (css.getPropertyValue('--tvj-bg') || '').trim();
-      const now = (key, v) => (isHex(settings[key]) ? settings[key] : shownHex((css.getPropertyValue(v) || '').trim(), under));
-      const mine = [['Win', 'winColour', now('winColour', '--tvj-up')], ['Loss', 'lossColour', now('lossColour', '--tvj-down')]];
-      const custom = pairs.createEl('button', { cls: `tvj-swatch ${ownPair ? 'is-active' : ''}` });
-      const dots = custom.createSpan({ cls: 'tvj-swatch-dots' });
-      for (const [, , hex] of mine) dots.createEl('i').style.background = hex;
-      custom.createSpan({ text: tx('Custom') });
-      custom.addEventListener('click', () => { this.customPair = true; this.keepScroll(() => this.render()); });
-      if (ownPair) {
-        const row = pairs.createDiv({ cls: 'tvj-ap-own-pair' });
-        for (const [label, key, hex] of mine) {
-          const field = row.createEl('label', { cls: 'tvj-ap-own-colour' });
-          field.createSpan({ text: tx(label) });
-          const input = field.createEl('input', { attr: { type: 'color', value: hex.toLowerCase(), 'aria-label': tx(label) } });
-          input.addEventListener('change', () => {
-            const others = ['winColour', 'lossColour', 'evenColour'].filter((k) => k !== key).map((k) => String(settings[k] || '').toLowerCase());
-            if (!settings.matchColours && others.includes(input.value.toLowerCase())) { notify(tx('Two of them have the same colour. Turn on "Allow matching colours" to keep it.')); return; }
-            this.pick(key, input.value);
-          });
-        }
-      }
-    }
-    }
-    if (has('accent')) {
-    const accents = section('Accent (buttons, meters, highlights)');
-    const accentBtn = (value, label, color) => {
-      const b = accents.createEl('button', { cls: `tvj-swatch ${settings.accent === value ? 'is-active' : ''}` });
-      b.createSpan({ cls: 'tvj-swatch-dots' }).createEl('i').style.background = color;
-      b.createSpan({ text: label });
-      b.addEventListener('click', () => this.pick('accent', value));
-    };
-    accentBtn('auto', 'From theme', themeOf(settings.theme) ? themeOf(settings.theme).accent : 'var(--interactive-accent)');
-    for (const color of ACCENTS) accentBtn(color, color, color);
-    }
-    if (has('look') && !BUILD_LOOK) {
-    // Look: Classic is the journal as it was; Neo rebuilds every screen after boutique keyboards (milled plates,
-    // drawn lettering, contour art) in one neon accent, picked just below it
-    const looks = section('Look');
-    looks.addClass('tvj-lang-row');
-    const lookNow = settings.uiLook === 'liquid' || settings.uiLook === 'neo' || settings.uiLook === 'keycap' ? 'liquid' : 'classic'; // Neo (Volt, Chrome) is not in this build: it opens as Vision
-    for (const [value, label] of [['classic', 'Classic'], ['liquid', 'Vision']]) {
-      const b = looks.createEl('button', { cls: `tvj-swatch tvj-look-${value} ${lookNow === value ? 'is-active' : ''}` });
-      b.createSpan({ cls: 'tvj-look-chip' });
-      b.createSpan({ text: label });
-      b.addEventListener('click', () => this.pick('uiLook', value));
-    }
-    if (lookNow === 'neo') {
-      // the finish: the dark graphite plate, or Volt's light-grey case in volt and purple (it brings its own colours)
-      const finish = section('Neo finish');
-      finish.addClass('tvj-lang-row');
-      for (const [value, label] of NEO_SCHEMES) {
-        const b = finish.createEl('button', { cls: `tvj-swatch tvj-neo-finish-${value} ${(settings.neoScheme || 'graphite') === value ? 'is-active' : ''}` });
-        b.createSpan({ cls: 'tvj-look-chip' });
+    if (part === 'language') {
+      const langs = section('Language');
+      langs.addClass('tvj-lang-row'); // words, not tiles: each button as wide as its name
+      for (const [id, label] of [['auto', 'Auto (Obsidian language)'], ['en', 'English'], ['vi', 'Tiếng Việt']]) {
+        const b = langs.createEl('button', { cls: `tvj-swatch ${settings.language === id ? 'is-active' : ''}` });
         b.createSpan({ text: label });
-        b.addEventListener('click', () => this.pick('neoScheme', value));
+        b.addEventListener('click', () => this.pick('language', id));
       }
     }
-    if (lookNow === 'neo' && settings.neoScheme === 'volt') {
-      const flavor = section('Volt flavour');
-      flavor.addClass('tvj-lang-row');
-      for (const [value, label] of VOLT_FLAVORS) {
-        const b = flavor.createEl('button', { cls: `tvj-swatch tvj-volt-flavor-${value} ${voltFlavorOf(settings) === value ? 'is-active' : ''}` });
-        b.createSpan({ cls: 'tvj-look-chip' });
-        b.createSpan({ text: label });
-        b.addEventListener('click', () => this.pick('voltFlavor', value));
-      }
-    }
-    if (lookNow === 'neo' && !['volt', 'archive'].includes(settings.neoScheme)) {
-      const glow = section('Neo accent');
-      glow.addClass('tvj-lang-row');
-      for (const [value, label, color] of NEO_ACCENTS) {
-        const b = glow.createEl('button', { cls: `tvj-swatch ${(settings.neoAccent || 'mint') === value ? 'is-active' : ''}` });
-        b.createSpan({ cls: 'tvj-neo-dot', attr: { style: `--dot: ${color}` } });
-        b.createSpan({ text: label });
-        b.addEventListener('click', () => this.pick('neoAccent', value));
-      }
-    }
-    }
-    if (has('type')) {
-    // Typography and corner treatments are visual choices only; defaults preserve the journal's existing look.
-    const typeStyles = section('Typography');
-    typeStyles.addClass('tvj-lang-row');
-    for (const [value, label] of [['system', 'Inter'], ['mono', 'Mono']]) {
-      const b = typeStyles.createEl('button', { cls: `tvj-swatch ${ typeStyleOf(settings.typeStyle) === value ? 'is-active' : ''}` });
-      b.createSpan({ text: label });
-      b.addEventListener('click', () => this.pick('typeStyle', value));
-    }
-    }
-    if (has('shape')) {
-    const shapeStyles = section('Shape');
-    shapeStyles.addClass('tvj-lang-row');
-    for (const [value, label] of [['soft', 'Soft'], ['compact', 'Compact'], ['pill', 'Pill']]) {
-      const b = shapeStyles.createEl('button', { cls: `tvj-swatch ${ (settings.shapeStyle || 'soft') === value ? 'is-active' : ''}` });
-      b.createSpan({ text: label });
-      b.addEventListener('click', () => this.pick('shapeStyle', value));
-    }
-    }
-    if (has('metal')) {
-    // Liquid metal: flowing chrome behind every screen (see syncMetal), in a tint of your choice; it stands in for the
-    // background picture while it is on.
-    host.createDiv({ cls: 'tvj-style-label', text: 'Liquid metal background' });
-    const metalOpts = host.createDiv({ cls: 'tvj-wall-opts' });
-    const metalRow = (label, choices, current, key) => {
-      const line = metalOpts.createDiv({ cls: 'tvj-wall-opt' });
-      line.createDiv({ cls: 'tvj-wall-opt-label', text: label });
-      const pills = line.createDiv({ cls: 'tvj-pills' });
-      for (const [value, text] of choices) {
-        pills.createEl('button', { cls: `tvj-pill ${current === value ? 'is-on' : ''}`, text }).addEventListener('click', async () => {
-          this.remember();
-          settings[key] = value;
-          await this.plugin.saveData(settings);
-          await this.plugin.applyWallpaper();
-          this.keepScroll(() => this.render());
-        });
-      }
-    };
-    if (themePaint(settings)) metalOpts.createDiv({ cls: 'tvj-muted', text: 'This theme paints its own background. Turn the metal on to use another.' });
-    metalRow('Show', [[false, 'Off'], [true, 'On']], !!settings.liquidMetal, 'liquidMetal');
-    if (settings.liquidMetal) {
-      metalRow('Finish', [['flow', 'Liquid'], ['paint', 'Paint']], settings.metalFinish === 'paint' ? 'paint' : 'flow', 'metalFinish');
-      metalRow('Preset', METAL_TINT_CHOICES, settings.metalTint || 'chrome', 'metalTint');
-      if (settings.metalFinish !== 'paint') metalRow('Motion', METAL_MOTIONS, settings.metalMotion || 'flow', 'metalMotion');
-      if (settings.metalFinish !== 'paint' && settings.metalMotion !== 'still') metalRow('Speed', METAL_SPEEDS, Number(settings.metalSpeed) || 1, 'metalSpeed');
-      metalRow('Brightness', WALLPAPER_DIMS, settings.metalDim || 55, 'metalDim');
-      metalOpts.createDiv({ cls: 'tvj-muted', text: 'Paint is one solid, glossy colour, like a car. Liquid is flowing metal: it moves slowly, only on the screen in front, and holds still with Reduce motion. Still draws it once, as a picture. Your background picture comes back when it is off.' });
-    }
-    }
-    if (has('wallpaper')) {
-    // Vision: one flat colour behind every screen instead of a picture (it replaces the theme's frame colour; the theme's text must still read on it)
-    if (isLiquid()) {
+    if (part === 'wp-colour') {
+      // one flat colour behind every screen instead of a picture (it replaces the theme's frame colour; the theme's text must still read on it)
       host.createDiv({ cls: 'tvj-style-label', text: 'Solid background colour' });
       const dark = themeScheme(themeOf(settings.theme)) !== 'light';
       const swatches = dark ? ['#000000', '#111111', '#1c1c1e', '#0b1320', '#0d1a14', '#1a1024', '#211510', '#240c0c'] : ['#ffffff', '#f4f4f2', '#e9e4d8', '#d9e1ea', '#dde5da', '#f1e3e0', '#e3e0f0'];
@@ -329,97 +140,110 @@ class StyleModal extends ThemedModal {
       own.createEl('input', { attr: { type: 'color', 'aria-label': tx('Your own'), value: now || (dark ? '#111111' : '#f4f4f2') } }).addEventListener('change', (e) => setSolid(e.target.value));
     }
     // A picture or a video of your own behind every screen of the plugin, kept in the vault next to the card pictures.
-    host.createDiv({ cls: 'tvj-style-label', text: 'Background picture or video (every screen)' });
-    const wall = host.createDiv({ cls: 'tvj-options tvj-wallpaper-row' });
-    const own = !!this.plugin.pictureFile('wallpaper');
-    const preset = wallPresetKey(settings.wallpaperPreset);
-    const themed = (THEMES[settings.theme] || {}).wallpaper; // Zagato's own picture shows whatever is picked here
-    const has = own || !!preset || !!themed;
-    const input = wall.createEl('input', { attr: { type: 'file', accept: 'image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime,.mov,.m4v', hidden: 'true' } });
-    const changed = async () => { await this.plugin.applyWallpaper(); this.render(); };
-    input.addEventListener('change', async () => {
-      if (input.files && input.files[0] && await this.plugin.savePicture('wallpaper', input.files[0])) {
-        settings.wallpaperPreset = ''; await this.plugin.saveData(settings); // your own picture takes over from an original
-        await changed();
-      }
-    });
-    // the bundled photos, grouped dark and light (the group matching the theme first), each in colour or greyscale; picking one keeps your own picture to go back to
-    const pickPreset = async (key) => {
-      this.remember(); settings.wallpaperPreset = key;
-      await this.plugin.saveData(settings); await changed();
-    };
-    if (own) {
-      const t = host.createDiv({ cls: 'tvj-wall-presets' }).createEl('button', { cls: `tvj-wall-tile is-own ${preset ? '' : 'is-on'}` });
-      t.createSpan({ cls: 'tvj-wall-tile-name', text: 'Your picture' });
-      t.addEventListener('click', () => pickPreset(''));
-    }
-    const lazy = new Map();
-    const seen = typeof IntersectionObserver === 'function' ? new IntersectionObserver((hits) => {
-      for (const h of hits) if (h.isIntersecting) { seen.unobserve(h.target); const go = lazy.get(h.target); lazy.delete(h.target); if (go) go(); }
-    }, { root: null, rootMargin: '200px' }) : null;
-    const presetsBox = host.createDiv();
-    const lightFirst = themeScheme(themeOf(settings.theme)) === 'light';
-    for (const tone of lightFirst ? ['light', 'dark'] : ['dark', 'light']) {
-      presetsBox.createDiv({ cls: 'tvj-style-label', text: tone === 'light' ? 'Light' : 'Dark' });
-      const grid = presetsBox.createDiv({ cls: 'tvj-wall-presets' });
-      for (const w of WALL_PRESETS.filter((x) => x.tone === tone)) {
-        const t = grid.createEl('button', { cls: `tvj-wall-tile ${preset === w.key ? 'is-on' : ''}`, attr: { 'aria-label': w.name } });
-        // the small preview is read only once the tile is near view, and painted on a frame of its own
-        const paint = () => this.plugin.wallPresetUrl(w.key, !!settings.wallpaperGrey, true).then((u) => { if (!u) return;
-          requestAnimationFrame(() => {
-            // inline and important: the look's own button colours would paint over the thumbnail
-            t.style.setProperty('background', `center / cover no-repeat url("${u}")`, 'important');
-          });
-        });
-        if (seen) { lazy.set(t, paint); seen.observe(t); } else paint();
-        t.createSpan({ cls: 'tvj-wall-tile-name', text: w.name });
-        t.addEventListener('click', () => pickPreset(preset === w.key ? '' : w.key));
-      }
-    }
-    presetsBox.createDiv({ cls: 'tvj-muted tvj-wall-credit', text: `${brandName()} originals · photos from Unsplash` });
-    const adapter = this.app && this.app.vault && this.app.vault.adapter;
-    if (adapter && typeof adapter.exists === 'function') {
-      this.plugin.wallDir().then(async (dir) => {
-        if (await adapter.exists(`${dir}/ridge.jpg`) || !presetsBox.isConnected) return;
-        presetsBox.empty(); // none downloaded: say where to get them instead of showing empty tiles
-        presetsBox.createDiv({ cls: 'tvj-muted', text: 'Backgrounds are a separate download. Unzip it and put the “Vision Backgrounds” folder at the top of your vault.' });
-        presetsBox.createEl('button', { text: 'Get the backgrounds' }).addEventListener('click', () => window.open(WALL_DOWNLOAD_URL));
-      }).catch(() => {});
-    }
-    wall.createEl('button', { text: own ? 'Change your picture' : 'Upload a picture or video' }).addEventListener('click', () => input.click());
-    wall.createEl('button', { text: 'Use a video link' }).addEventListener('click', () => {
-      new TextPromptModal(this.app, 'Paste a video link (YouTube, TikTok, Instagram…)', '', async (link) => {
-        if (!await this.plugin.setPictureFromYouTube('wallpaper', link)) return;
-        // without yt-dlp (or on a phone) only the video's cover can be fetched: it becomes a still background
-        const now = this.plugin.pictureFile('wallpaper');
-        if (now && !CARD_VIDEO_EXTS.includes(now.extension)) notify('The video could not be downloaded here (it needs yt-dlp on a computer), so its cover is the background for now.');
-        await changed();
-      }).open();
-    });
-    if (has) {
-      if (own || preset) wall.createEl('button', { text: 'Remove the background' }).addEventListener('click', async () => {
-        if (preset) { settings.wallpaperPreset = ''; await this.plugin.saveData(settings); await changed(); return; }
-        if (await this.plugin.savePicture('wallpaper', null)) await changed();
-      });
-      // two labelled rows of pills: how much the theme's colour washes over it, and how it sits on the screen
-      const opts = host.createDiv({ cls: 'tvj-wall-opts' });
-      const row = (label, choices, current, key) => {
-        const line = opts.createDiv({ cls: 'tvj-wall-opt' });
-        line.createDiv({ cls: 'tvj-wall-opt-label', text: label });
-        const pills = line.createDiv({ cls: 'tvj-pills' });
-        for (const [value, text] of choices) {
-          pills.createEl('button', { cls: `tvj-pill ${current === value ? 'is-on' : ''}`, text }).addEventListener('click', async () => {
-            this.remember();
-            settings[key] = value;
-            await this.plugin.saveData(settings);
-            await changed();
-          });
+    if (part === 'wp-picture') {
+      host.createDiv({ cls: 'tvj-style-label', text: 'Background picture or video (every screen)' });
+      const wall = host.createDiv({ cls: 'tvj-options tvj-wallpaper-row' });
+      const own = !!this.plugin.pictureFile('wallpaper');
+      const preset = wallPresetKey(settings.wallpaperPreset);
+      const has = own || !!preset;
+      const input = wall.createEl('input', { attr: { type: 'file', accept: 'image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime,.mov,.m4v', hidden: 'true' } });
+      const changed = async () => { await this.plugin.applyWallpaper(); this.render(); };
+      input.addEventListener('change', async () => {
+        if (input.files && input.files[0] && await this.plugin.savePicture('wallpaper', input.files[0])) {
+          settings.wallpaperPreset = ''; await this.plugin.saveData(settings); // your own picture takes over from an original
+          await changed();
         }
+      });
+      // the bundled photos, grouped dark and light (the group matching the theme first), each in colour or greyscale; picking one keeps your own picture to go back to
+      const pickPreset = async (key) => {
+        this.remember(); settings.wallpaperPreset = key;
+        await this.plugin.saveData(settings); await changed();
       };
-      row('Brightness', WALLPAPER_DIMS, settings.wallpaperDim == null ? 55 : settings.wallpaperDim, 'wallpaperDim');
-      row('Size', [['fill', 'Fill the screen'], ['fit', 'Show all of it']], settings.wallpaperFit || 'fill', 'wallpaperFit');
-      if (preset || themed) row('Colour', [[false, 'Colour'], [true, 'Greyscale']], !!settings.wallpaperGrey, 'wallpaperGrey');
+      if (own) {
+        const t = host.createDiv({ cls: 'tvj-wall-presets' }).createEl('button', { cls: `tvj-wall-tile is-own ${preset ? '' : 'is-on'}` });
+        t.createSpan({ cls: 'tvj-wall-tile-name', text: 'Your picture' });
+        t.addEventListener('click', () => pickPreset(''));
+      }
+      const lazy = new Map();
+      const seen = typeof IntersectionObserver === 'function' ? new IntersectionObserver((hits) => {
+        for (const h of hits) if (h.isIntersecting) { seen.unobserve(h.target); const go = lazy.get(h.target); lazy.delete(h.target); if (go) go(); }
+      }, { root: null, rootMargin: '200px' }) : null;
+      const presetsBox = host.createDiv();
+      const lightFirst = themeScheme(themeOf(settings.theme)) === 'light';
+      for (const tone of lightFirst ? ['light', 'dark'] : ['dark', 'light']) {
+        presetsBox.createDiv({ cls: 'tvj-style-label', text: tone === 'light' ? 'Light' : 'Dark' });
+        const grid = presetsBox.createDiv({ cls: 'tvj-wall-presets' });
+        for (const w of WALL_PRESETS.filter((x) => x.tone === tone)) {
+          const t = grid.createEl('button', { cls: `tvj-wall-tile ${preset === w.key ? 'is-on' : ''}`, attr: { 'aria-label': w.name } });
+          // the small preview is read only once the tile is near view, and painted on a frame of its own
+          const paint = () => this.plugin.wallPresetUrl(w.key, !!settings.wallpaperGrey, true).then((u) => { if (!u) return;
+            window.requestAnimationFrame(() => {
+              // inline and important: the look's own button colours would paint over the thumbnail
+              t.style.setProperty('background', `center / cover no-repeat url("${u}")`, 'important');
+            });
+          });
+          if (seen) { lazy.set(t, paint); seen.observe(t); } else paint();
+          t.createSpan({ cls: 'tvj-wall-tile-name', text: w.name });
+          t.addEventListener('click', () => pickPreset(preset === w.key ? '' : w.key));
+        }
+      }
+      presetsBox.createDiv({ cls: 'tvj-muted tvj-wall-credit', text: 'Vision originals · photos from Unsplash' });
+      const adapter = this.app && this.app.vault && this.app.vault.adapter;
+      if (adapter && typeof adapter.exists === 'function') {
+        this.plugin.wallDir().then(async (dir) => {
+          if (await adapter.exists(`${dir}/ridge.jpg`) || !presetsBox.isConnected) return;
+          presetsBox.empty(); // none downloaded: say where to get them instead of showing empty tiles
+          presetsBox.createDiv({ cls: 'tvj-muted', text: 'Backgrounds are a separate download. Unzip it and put the “Vision Backgrounds” folder at the top of your vault.' });
+          presetsBox.createEl('button', { text: 'Get the backgrounds' }).addEventListener('click', () => window.open(WALL_DOWNLOAD_URL));
+        }).catch(() => {});
+      }
+      wall.createEl('button', { text: own ? 'Change your picture' : 'Upload a picture or video' }).addEventListener('click', () => input.click());
+      wall.createEl('button', { text: 'Use a video link' }).addEventListener('click', () => {
+        new TextPromptModal(this.app, 'Paste a video link (YouTube, TikTok, Instagram…)', '', async (link) => {
+          if (!await this.plugin.setPictureFromYouTube('wallpaper', link)) return;
+          // without yt-dlp (or on a phone) only the video's cover can be fetched: it becomes a still background
+          const now = this.plugin.pictureFile('wallpaper');
+          if (now && !CARD_VIDEO_EXTS.includes(now.extension)) notify('The video could not be downloaded here (it needs yt-dlp on a computer), so its cover is the background for now.');
+          await changed();
+        }).open();
+      });
+      if (has) {
+        if (own || preset) wall.createEl('button', { text: 'Remove the background' }).addEventListener('click', async () => {
+          if (preset) { settings.wallpaperPreset = ''; await this.plugin.saveData(settings); await changed(); return; }
+          if (await this.plugin.savePicture('wallpaper', null)) await changed();
+        });
+        // two labelled rows of pills: how much the theme's colour washes over it, and how it sits on the screen
+        const opts = host.createDiv({ cls: 'tvj-wall-opts' });
+        const row = (label, choices, current, key) => {
+          const line = opts.createDiv({ cls: 'tvj-wall-opt' });
+          line.createDiv({ cls: 'tvj-wall-opt-label', text: label });
+          const pills = line.createDiv({ cls: 'tvj-pills' });
+          for (const [value, text] of choices) {
+            pills.createEl('button', { cls: `tvj-pill ${current === value ? 'is-on' : ''}`, text }).addEventListener('click', async () => {
+              this.remember();
+              settings[key] = value;
+              await this.plugin.saveData(settings);
+              await changed();
+            });
+          }
+        };
+        row('Brightness', WALLPAPER_DIMS, settings.wallpaperDim == null ? 55 : settings.wallpaperDim, 'wallpaperDim');
+        row('Size', [['fill', 'Fill the screen'], ['fit', 'Show all of it']], settings.wallpaperFit || 'fill', 'wallpaperFit');
+        if (preset) row('Colour', [[false, 'Colour'], [true, 'Greyscale']], !!settings.wallpaperGrey, 'wallpaperGrey');
+      }
     }
+    // A moving shader behind every screen (drawn live): pick one, then its four colours.
+    if (part === 'wp-shader') {
+      host.createDiv({ cls: 'tvj-style-label', text: 'Moving shader behind every screen' });
+      const shaders = host.createDiv({ cls: 'tvj-pills' });
+      const cur = (this.plugin.mesh && this.plugin.mesh.kind) || '';
+      for (const [key, text] of [['', 'Off'], ['mesh', 'Mesh drift'], ['fluted', 'Fluted Glass']]) {
+        shaders.createEl('button', { cls: `tvj-pill ${cur === key ? 'is-on' : ''}`, text }).addEventListener('click', async () => {
+          if (cur !== key) await this.plugin.toggleMeshDrift(key || cur);
+          this.render();
+        });
+      }
+      if (cur) shaderColourRow(host.createDiv({ cls: 'tvj-wall-opts' }), this.plugin);
     }
   }
   onClose() {
@@ -427,19 +251,15 @@ class StyleModal extends ThemedModal {
   }
 }
 
-/** The back arrow at the top of a firm's plans and the account form: a quiet kit button in the Liquid look, the round old one otherwise. */
+/** The back arrow at the top of a firm's plans and the account form: a quiet kit button. */
 function firmBackButton(head, run) {
-  if (isLiquid()) return vkButton(head, tx('Back'), run, { kind: 'quiet', icon: 'arrow-left', iconOnly: true, cls: 'vk-firm-back' });
-  const b = head.createEl('button', { cls: 'tvj-firm-back', text: '←', attr: { 'aria-label': 'Back' } });
-  b.addEventListener('click', run);
-  return b;
+  return vkButton(head, tx('Back'), run, { kind: 'quiet', icon: 'arrow-left', iconOnly: true, cls: 'vk-firm-back' });
 }
 
 /** A dialog's save row, pinned to the bottom so it is always within reach of a long form, with the shortcut beside it. */
 function saveFoot(row) {
-  const liquid = isLiquid();
-  row.settingEl.addClass(liquid ? 'vk-modal-foot' : 'tvj-modal-foot');
-  const mac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || '');
+  row.settingEl.addClass('vk-modal-foot');
+  const mac = Platform.isMacOS; // Obsidian counts an iPhone or iPad here: their keyboards have ⌘ too
   row.setDesc(mac ? tx('⌘↵ saves') : tx('Ctrl+Enter saves'));
   // the row moves out of the scrolling fields into the dialog's frame, under them (a redraw replaces the old one)
   const dialog = row.settingEl.closest ? row.settingEl.closest('.modal') : null;
@@ -448,7 +268,7 @@ function saveFoot(row) {
     dialog.addClass('has-foot');
     dialog.appendChild(row.settingEl);
   }
-  if (liquid) dressFoot(row);
+  dressFoot(row);
   return row;
 }
 
@@ -458,56 +278,40 @@ function dressFoot(row) {
   for (const b of old) {
     const label = tx(b.textContent || '');
     vkButton(row.controlEl, label, () => b.click(), { kind: b.classList.contains('mod-cta') ? 'primary' : 'secondary' });
-    b.style.display = 'none';
+    b.classList.add('tvj-off');
   }
 }
 
-/** A labelled setting row: Obsidian's own Setting, wearing the kit's field look (label above, underline) in Vision. */
+/** A labelled setting row: Obsidian's own Setting, wearing the kit's field style (label above, underline). */
 function formSetting(parent) {
   const s = new Setting(parent);
-  if (isLiquid() && s.settingEl && s.settingEl.addClass) {
+  if (s.settingEl && s.settingEl.addClass) {
     s.settingEl.addClass('vk-field');
     if (s.nameEl && s.nameEl.addClass) s.nameEl.addClass('vk-label');
   }
   return s;
 }
 
-/** A tap-on-and-off chip: the kit's toggle in Vision, the old chip elsewhere. `run()` is called on every tap. */
+/** A tap-on-and-off chip: the kit's toggle. `run()` is called on every tap. */
 function formChip(parent, label, on, run, opts = {}) {
-  if (isLiquid()) return vkToggle(parent, label, on, run, { tone: opts.tone, title: opts.title });
-  const chip = parent.createEl('button', { cls: `tvj-chip${on ? ' is-on' : ''}${opts.tone ? ` is-${opts.tone}` : ''}`, text: label, attr: { 'aria-pressed': String(!!on), ...(opts.title ? { title: opts.title } : {}) } });
-  chip.addEventListener('click', run);
-  return chip;
+  return vkToggle(parent, label, on, run, { tone: opts.tone, title: opts.title });
 }
 /** Lights or dims a formChip. */
-function formChipSet(chip, on) { if (isLiquid()) vkToggleSet(chip, on); else { chip.toggleClass('is-on', !!on); chip.setAttr('aria-pressed', String(!!on)); } }
+function formChipSet(chip, on) { vkToggleSet(chip, on); }
 
-/** A row of numbers in a dialog: in Vision a hairline strip of kit stats, elsewhere the old tiles. Fill it with dialogTile. */
-function dialogStrip(parent) { return parent.createDiv({ cls: isLiquid() ? 'vk-strip vk-strip--flow' : 'tvj-tiles' }); }
-/** One number in a dialogStrip: a micro-label over a figure (and a quiet line). opts.tone 'tvj-pos' | 'tvj-neg' colours it; opts.valueCls / opts.fit are the old tile's value class and
- *  its shrink-to-fit. Returns the element holding the number, so a later change can set its text. */
+/** A row of numbers in a dialog: a hairline strip of kit stats. Fill it with dialogTile. */
+function dialogStrip(parent) { return parent.createDiv({ cls: 'vk-strip vk-strip--flow' }); }
+/** One number in a dialogStrip: a micro-label over a figure (and a quiet line). opts.tone 'tvj-pos' | 'tvj-neg' colours it.
+ *  Returns the element holding the number, so a later change can set its text. */
 function dialogTile(strip, label, value, opts = {}) {
-  if (isLiquid()) {
-    const stat = vkStat(strip, tx(label), value, opts.sub || '', { unit: '', size: 'm', numTone: opts.tone === 'tvj-pos' ? 'gain' : opts.tone === 'tvj-neg' ? 'lose' : '' });
-    return stat.vkNum;
-  }
-  const el = strip.createDiv({ cls: 'tvj-tile' });
-  el.createDiv({ cls: 'tvj-tile-label', text: label });
-  const num = el.createDiv({ cls: `${opts.valueCls || 'tvj-tile-value'} ${opts.tone || ''}`.trim(), text: value });
-  if (opts.fit) fitValue(num);
-  if (opts.sub) el.createDiv({ cls: 'tvj-tile-sub', text: opts.sub });
-  return num;
+  const stat = vkStat(strip, tx(label), value, opts.sub || '', { unit: '', size: 'm', numTone: opts.tone === 'tvj-pos' ? 'gain' : opts.tone === 'tvj-neg' ? 'lose' : '' });
+  return stat.vkNum;
 }
 
 /** A form field's frame: its label, then the controls. */
 function tfField(parent, label, cls) {
-  if (isLiquid()) {
-    const wrap = parent.createDiv({ cls: `vk-tf-field${cls ? ` ${cls}` : ''}` });
-    vkLabel(wrap, tx(label));
-    return wrap;
-  }
-  const wrap = parent.createDiv({ cls: `tvj-tf-field${cls ? ` ${cls}` : ''}` });
-  wrap.createDiv({ cls: 'tvj-tf-label', text: tx(label) });
+  const wrap = parent.createDiv({ cls: `vk-tf-field${cls ? ` ${cls}` : ''}` });
+  vkLabel(wrap, tx(label));
   return wrap;
 }
 
@@ -534,7 +338,7 @@ class NewTradeModal extends ThemedModal {
     this.item = item || null;
     // ⌘↵ / Ctrl+Enter saves from anywhere in the form
     if (this.scope) this.scope.register(['Mod'], 'Enter', (e) => { e.preventDefault(); this.save(); return false; });
-    // and, away from a text field, L / S picks the side and 1 to 5 the grade (A+ to F), as in LiquidJournal's Quick Log
+    // and, away from a text field, L / S picks the side and 1 to 5 the grade (A+ to F)
     // (on the page, since a click on a blank spot leaves the focus on the body; it stops once the dialog is gone)
     if (this.modalEl && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       const onKey = (e) => {
@@ -547,7 +351,7 @@ class NewTradeModal extends ThemedModal {
     const now = new Date();
     const pad = (n) => String(n).padStart(2, '0');
     this.f = {
-      date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`, time: `${pad(now.getHours())}:${pad(now.getMinutes())}`,
+      date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`, time: !now.getHours() && !now.getMinutes() ? '00:01' : `${pad(now.getHours())}:${pad(now.getMinutes())}`, // 00:00 reads as no time
       symbol: 'NQ', direction: 'long', entry: '', exit: '', stop: '', moveBe: '', target: '', qty: '1', pointValue: '20', fees: '0',
       account: plugin.settings.lastAccount || '', setups: '', tags: '', mistakes: '', thesis: '', notes: '', exitTime: '', exitDate: '',
       market: plugin.settings.lastMarket === 'cfd' ? 'cfd' : 'futures', pnlOverride: '',
@@ -561,7 +365,7 @@ class NewTradeModal extends ThemedModal {
     if (item) {
       const t = item.trade;
       Object.assign(this.f, {
-        date: t.date, time: t.time, symbol: t.symbol, direction: t.direction, entry: String(t.entry), exit: String(t.exit),
+        date: t.date, time: t.time, symbol: t.symbol, direction: t.direction, entry: figureText(t.entry), exit: figureText(t.exit),
         stop: t.stop === null ? '' : String(t.stop), moveBe: Number.isFinite(t.moveBe) ? String(t.moveBe) : '', target: Number.isFinite(t.target) ? String(t.target) : '', qty: String(t.qty), pointValue: String(t.pointValue), fees: String(t.fees),
         account: t.account, setups: (t.setups || []).join(', '), tags: t.tags.join(', '), mistakes: t.mistakes.join(', '),
       });
@@ -578,67 +382,47 @@ class NewTradeModal extends ThemedModal {
         feelingsGood: (t.feelings || []).filter((x) => !TRADE_FEELINGS.bad.includes(x)).join(', '), feelingsBad: (t.feelings || []).filter((x) => TRADE_FEELINGS.bad.includes(x)).join(', '),
       });
     }
+    // a form that could not be saved comes back as it was
+    const left = plugin.unsavedTrades && plugin.unsavedTrades.get(item ? item.trade.id : 'new');
+    if (left) { Object.assign(this.f, left.f); this.pictures = left.pictures; this.pictureNames = left.pictureNames; this.tradeId = left.id; this.made = left.made; }
   }
 
   onOpen() {
     const { contentEl } = this;
     contentEl.empty();
     if (this.modalEl && this.modalEl.addClass) this.modalEl.addClass('tvj-trade-form');
-    const LQ = isLiquid(); // Vision draws the form on the kit; Classic keeps its own parts
-    if (LQ && this.modalEl && this.modalEl.addClass) this.modalEl.addClass('vk-trade');
+    if (this.modalEl && this.modalEl.addClass) this.modalEl.addClass('vk-trade');
     const settings = this.plugin.settings;
     const full = settings.tradeFormMode !== 'quick';
-    const self = this;
-    const head = contentEl.createDiv({ cls: LQ ? 'vk-modal-head vk-tf-head' : 'tvj-tf-head' });
-    if (LQ) head.createEl('h2', { cls: 'vk-modal-title', text: tx(this.item ? 'Edit trade' : 'New trade') });
-    else accentTitle(head, 'h2', this.item ? 'Edit trade' : 'New trade', undefined, 'last');
-    if (!this.item) {
-      // or bring in a whole export at once
-      const importTrades = () => { this.close(); new ImportCsvModal(this.app, this.plugin).open(); };
-      if (!LQ) head.createEl('button', { cls: 'tvj-tf-import', text: tx('Import trades') }).addEventListener('click', importTrades);
-    }
+    const head = contentEl.createDiv({ cls: 'vk-modal-head vk-tf-head' });
+    head.createEl('h2', { cls: 'vk-modal-title', text: tx(this.item ? 'Edit trade' : 'New trade') });
     // Quick keeps the numbers; Full adds the review: plan, setups, mistakes, how it felt and a grade
-    const bar = contentEl.createDiv({ cls: LQ ? 'vk-tf-bar' : 'tvj-tf-bar' });
+    const bar = contentEl.createDiv({ cls: 'vk-tf-bar' });
     const seg = (parent, options, current, pick, label) => {
-      if (LQ) {
-        // one choice out of a few: kit tabs (the chosen one is a solid pill)
-        const tabs = vkTabs(parent, options.map(([value, name]) => [value, tx(name)]), current, pick, { cls: 'vk-tf-seg' });
-        tabs.setAttribute('aria-label', tx(label));
-        return tabs;
-      }
-      const row = parent.createDiv({ cls: 'tvj-seg', attr: { role: 'group', 'aria-label': tx(label) } });
-      for (const [value, name] of options) {
-        const b = row.createEl('button', { text: tx(name), attr: { 'aria-pressed': String(value === current) } });
-        if (value === current) b.addClass('is-active');
-        b.addEventListener('click', () => { if (value !== current) pick(value); });
-      }
-      return row;
+      // one choice out of a few: kit tabs (the chosen one is a solid pill)
+      const tabs = vkTabs(parent, options.map(([value, name]) => [value, tx(name)]), current, pick, { cls: 'vk-tf-seg' });
+      tabs.setAttribute('aria-label', tx(label));
+      return tabs;
     };
     const setMode = async (v) => {
       settings.tradeFormMode = v;
       await this.plugin.saveData(settings);
       this.redraw(() => this.onOpen());
     };
-    if (!LQ) seg(bar, [['quick', 'Quick'], ['full', 'Full']], full ? 'full' : 'quick', setMode, 'Form');
-    if (!LQ && !document.body.classList.contains('is-mobile')) bar.createDiv({ cls: LQ ? 'vk-hint' : 'tvj-tf-keys', text: tx('L / S = side · 1–5 = grade') });
     // a missed or backtested trade is journaled like any other but counted nowhere
-    // Liquid adds a fourth: a day you chose not to trade, logged on its own (no prices)
-    seg(bar, [['', 'Taken'], ['missed', 'Missed'], ['backtest', 'Backtest'], ...(isLiquid() && !this.item ? [['notrade', 'No trade day']] : [])], this.f.kind, (v) => { this.f.kind = v; this.redraw(() => this.onOpen()); }, 'Trade');
+    // and a fourth: a day you chose not to trade, logged on its own (no prices)
+    seg(bar, [['', 'Taken'], ['missed', 'Missed'], ['backtest', 'Backtest'], ...(!this.item ? [['notrade', 'No trade day']] : [])], this.f.kind, (v) => { this.f.kind = v; this.redraw(() => this.onOpen()); }, 'Trade');
     if (this.f.kind === 'notrade' && !this.item) { this.drawNoTrade(contentEl); return; }
 
-    const body = contentEl.createDiv({ cls: LQ ? 'vk-tf' : 'tvj-tf' });
-    const main = body.createDiv({ cls: LQ ? 'vk-tf-main' : 'tvj-tf-main' });
-    const side = body.createDiv({ cls: LQ ? 'vk-tf-side' : 'tvj-tf-side' });
+    const body = contentEl.createDiv({ cls: 'vk-tf' });
+    const main = body.createDiv({ cls: 'vk-tf-main' });
+    const side = body.createDiv({ cls: 'vk-tf-side' });
     const card = (title, extra) => {
-      if (LQ) return vkCard(main, { label: tx(title), cls: `vk-tf-card${extra ? ` ${extra}` : ''}` });
-      const box = main.createDiv({ cls: `tvj-tf-card${extra ? ` ${extra}` : ''}` });
-      box.createDiv({ cls: 'tvj-tf-title', text: tx(title) });
-      return box;
+      return vkCard(main, { label: tx(title), cls: `vk-tf-card${extra ? ` ${extra}` : ''}` });
     };
     let at = main; // where the next field goes
-    // Vision: rarely used fields fold away. What was open stays open the next time; a fold holding a value starts open
+    // rarely used fields fold away. What was open stays open the next time; a fold holding a value starts open
     const fold = (parent, key, title, hasValue) => {
-      if (!LQ) return parent;
       const kept = (settings.tradeFormOpen || {})[key];
       const d = parent.createEl('details', { cls: 'vk-fold' });
       if (kept === true || (kept === undefined && hasValue)) d.setAttribute('open', '');
@@ -646,7 +430,7 @@ class NewTradeModal extends ThemedModal {
       d.addEventListener('toggle', () => { settings.tradeFormOpen = { ...(settings.tradeFormOpen || {}), [key]: !!d.open }; this.plugin.saveData(settings); });
       return d.createDiv({ cls: 'vk-fold-body' });
     };
-    const grid = (box) => { at = box.createDiv({ cls: LQ ? 'vk-tf-grid' : 'tvj-tf-grid' }); return at; };
+    const grid = (box) => { at = box.createDiv({ cls: 'vk-tf-grid' }); return at; };
 
     // every field that feeds the result refreshes the "Calculated" line under the form's numbers
     let preview = null;
@@ -662,7 +446,7 @@ class NewTradeModal extends ThemedModal {
       this.inputs[key] = c.inputEl;
       c.inputEl.inputMode = 'decimal';
       c.setValue(withThousands(this.f[key]));
-      c.inputEl.addEventListener('input', () => { formatAmountInput(c.inputEl); this.f[key] = c.inputEl.value; refresh(); });
+      c.inputEl.addEventListener('input', (e) => { formatAmountInput(c.inputEl, e); this.f[key] = c.inputEl.value; refresh(); });
     };
     const price = (name, key, placeholder) =>
       formSetting(at).setName(name).addText((c) => { amount(c, key); c.setPlaceholder(placeholder || '').onChange((v) => { this.f[key] = v; refresh(); }); });
@@ -725,7 +509,7 @@ class NewTradeModal extends ThemedModal {
       fillSymbols();
       this.inputs.symbol = c.inputEl;
       c.inputEl.setAttribute('list', 'tvj-symbols');
-      c.inputEl.style.textTransform = 'uppercase'; // symbols are stored in capitals; show them that way while typing
+      c.inputEl.addClass('tvj-input-caps'); // symbols are stored in capitals; show them that way while typing
       c.setPlaceholder('NQ, ES, EURUSD…').setValue(this.f.symbol).onChange((v) => {
         this.f.symbol = v.toUpperCase();
         applyInstrument();
@@ -738,7 +522,7 @@ class NewTradeModal extends ThemedModal {
       applyInstrument();
     }));
     // a known futures symbol says its market itself; the list shows for anything else
-    const showMarket = () => { if (LQ && marketRow.settingEl && marketRow.settingEl.toggleClass) marketRow.settingEl.toggleClass('vk-hidden', this.f.market === 'futures' && !!instrumentValue('futures', this.f.symbol)); };
+    const showMarket = () => { if (marketRow.settingEl && marketRow.settingEl.toggleClass) marketRow.settingEl.toggleClass('vk-hidden', this.f.market === 'futures' && !!instrumentValue('futures', this.f.symbol)); };
     showMarket();
     let lands = null;
     formSetting(at).setName('Entry date').addText((c) => {
@@ -750,23 +534,22 @@ class NewTradeModal extends ThemedModal {
     let syncSession = null;
     clock('Entry time', 'time', false, '', () => { if (lands) lands(); if (syncSession) syncSession(); });
     // long or short: two big keys
-    const sides = trade.createDiv({ cls: LQ ? 'vk-sides' : 'tvj-tf-sides' });
-    const sideKey = LQ ? '.vk-side' : '.tvj-tf-side-key';
+    const sides = trade.createDiv({ cls: 'vk-sides' });
     for (const [value, name, arrow] of [['long', 'Long', '↑'], ['short', 'Short', '↓']]) {
-      const b = sides.createEl('button', { cls: `${LQ ? 'vk-side' : 'tvj-tf-side-key'} is-${value}`, attr: { 'aria-pressed': String(this.f.direction === value) } });
-      b.createSpan({ cls: LQ ? 'vk-side-arrow' : 'tvj-tf-arrow', text: arrow });
+      const b = sides.createEl('button', { cls: `vk-side is-${value}`, attr: { 'aria-pressed': String(this.f.direction === value) } });
+      b.createSpan({ cls: 'vk-side-arrow', text: arrow });
       b.createSpan({ text: tx(name) });
       if (this.f.direction === value) b.addClass('is-on');
       b.addEventListener('click', () => {
         this.f.direction = value;
-        sides.querySelectorAll(sideKey).forEach((k) => { const on = k === b; k.toggleClass('is-on', on); k.setAttr('aria-pressed', String(on)); });
+        sides.querySelectorAll('.vk-side').forEach((k) => { const on = k === b; k.toggleClass('is-on', on); k.setAttr('aria-pressed', String(on)); });
         refresh();
       });
     }
     // the session the entry time falls in (New York clock); a chip sets the time to that session's open
     const session = tfField(trade, 'Session');
-    const sessionRow = session.createDiv({ cls: LQ ? 'vk-tf-chips' : 'tvj-tf-chips' });
-    const landsLine = session.createDiv({ cls: LQ ? 'vk-hint' : 'tvj-tf-lands' });
+    const sessionRow = session.createDiv({ cls: 'vk-tf-chips' });
+    const landsLine = session.createDiv({ cls: 'vk-hint' });
     const sessionKeys = {};
     for (const name of Object.keys(TRADE_SESSIONS)) {
       // a tap sets the entry time to that session's open (the chip for the session the time falls in is lit), so it is a toggle, not a tab
@@ -788,7 +571,7 @@ class NewTradeModal extends ThemedModal {
     lands();
     // account: your live accounts as chips, or any name typed in
     const accountField = tfField(trade, 'Account');
-    const accountRow = accountField.createDiv({ cls: LQ ? 'vk-tf-chips' : 'tvj-tf-chips' });
+    const accountRow = accountField.createDiv({ cls: 'vk-tf-chips' });
     const live = this.plugin.allAccounts(known).filter((a) => a !== NO_ACCOUNT && !accountStatus(a, known, settings.accountInfo).blown);
     const accountChips = [];
     let accountInput = null;
@@ -797,7 +580,7 @@ class NewTradeModal extends ThemedModal {
       const chip = formChip(accountRow, a, false, () => { this.f.account = this.f.account === a ? '' : a; if (accountInput) accountInput.value = ''; markAccount(); });
       accountChips.push([a, chip]);
     }
-    accountInput = accountRow.createEl('input', { cls: LQ ? 'vk-own' : 'tvj-tf-own', attr: { type: 'text', placeholder: tx(live.length ? 'or another name' : 'Account name'), 'aria-label': tx('Account') } });
+    accountInput = accountRow.createEl('input', { cls: 'vk-own', attr: { type: 'text', placeholder: tx(live.length ? 'or another name' : 'Account name'), 'aria-label': tx('Account') } });
     accountInput.value = accountChips.some(([a]) => a === this.f.account.trim()) ? '' : this.f.account; // a chip shows it already
     accountInput.addEventListener('input', () => { this.f.account = accountInput.value.trim(); markAccount(); });
     markAccount();
@@ -805,7 +588,7 @@ class NewTradeModal extends ThemedModal {
     // ---- execution: the numbers, or the P&L alone
     const pnlOnly = !!this.f.pnlOnly;
     const exec = card('Execution');
-    const execHead = LQ ? exec.vkCard.querySelector('.vk-card-head') : exec.querySelector('.tvj-tf-title');
+    const execHead = exec.vkCard.querySelector('.vk-card-head');
     seg(execHead, [[false, 'Prices'], [true, 'P&L only']], pnlOnly, (v) => { this.f.pnlOnly = v; this.redraw(() => this.onOpen()); }, 'Execution');
     let result = null, pnlRow = null;
     grid(exec);
@@ -824,7 +607,7 @@ class NewTradeModal extends ThemedModal {
       if (!this.f.scaledOut) text('Size', 'qty', '1 contract, or 0.10 lot');
       else at.createDiv();
       const more = fold(exec, 'exec', 'More', !!(this.f.moveBe || this.f.target || this.f.exitDate || this.f.exitTime || this.f.scaledOut || Number(this.f.fees)));
-      if (LQ) grid(more);
+      grid(more);
       price('Take profit', 'target', 'optional, your target');
       price('Move SL to BE', 'moveBe', 'optional, break-even price');
       formSetting(at).setName('Value of a 1.0 move ($)').addText((c) => {
@@ -845,13 +628,13 @@ class NewTradeModal extends ThemedModal {
         c.inputEl.classList.add('tvj-date');
         c.setValue(this.f.exitDate).onChange((v) => { this.f.exitDate = v; });
       });
-      at = LQ ? more : exec;
+      at = more;
       // scaled out: the exits one per line instead of one exit price and size (the size is their total)
-      formSetting(at).setName('Partial exits').setDesc('Closed in parts: type each exit with its size.').setClass(LQ ? 'vk-inline' : 'tvj-tf-inline')
+      formSetting(at).setName('Partial exits').setDesc('Closed in parts: type each exit with its size.').setClass('vk-inline')
         .addToggle((c) => c.setValue(!!this.f.scaledOut).onChange((v) => { this.f.scaledOut = v; this.redraw(() => this.onOpen()); }));
       at = exec;
       // the result: what the numbers above give, and a place to type the broker's own figure instead
-      result = formSetting(at).setName('Net P&L ($)').setClass(LQ ? 'vk-result' : 'tvj-tf-result').addText((c) => {
+      result = formSetting(at).setName('Net P&L ($)').setClass('vk-result').addText((c) => {
         amount(c, 'pnlOverride');
         c.setPlaceholder('from the prices').onChange((v) => { this.f.pnlOverride = v; refresh(); });
       });
@@ -873,11 +656,11 @@ class NewTradeModal extends ThemedModal {
       result.setDesc(Number.isFinite(typed) ? `${calc} · ${tx('your figure is used')}` : `${calc}. ${tx('Type the broker\'s figure if it differs.')}`);
       // the figure from the prices stands large in the empty box; a typed broker figure replaces it
       const box = this.inputs.pnlOverride;
-      if (LQ && box) box.placeholder = ready ? money(Number(computedPnl(t).toFixed(2))) : '—';
+      if (box) box.placeholder = ready ? money(Number(computedPnl(t).toFixed(2))) : '—';
       const risk = (t.entry - num(this.f.stop)) * (this.f.direction === 'short' ? -1 : 1);
       const gain = (t.exit - t.entry) * (this.f.direction === 'short' ? -1 : 1);
-      if (LQ && ready && risk > 0 && result.nameEl) result.nameEl.setText(`${tx('Net P&L ($)')} · ${(gain / risk).toFixed(2)}R`);
-      else if (LQ && result.nameEl) result.nameEl.setText(tx('Net P&L ($)'));
+      if (ready && risk > 0 && result.nameEl) result.nameEl.setText(`${tx('Net P&L ($)')} · ${(gain / risk).toFixed(2)}R`);
+      else if (result.nameEl) result.nameEl.setText(tx('Net P&L ($)'));
       result.settingEl.toggleClass('is-win', value > 0);
       result.settingEl.toggleClass('is-loss', value < 0);
     };
@@ -894,55 +677,44 @@ class NewTradeModal extends ThemedModal {
       at = review;
       text('Tags', 'tags', 'comma separated');
 
-      const setup = fold(LQ ? card('Setup') : main, 'setup', 'Playbook, targets and breakdown', !!(this.f.playbook || this.f.targets || this.f.confluences || this.f.confirmations || this.f.bonus));
-      const part = (title) => (LQ ? setup : card(title));
-      chipRow(part('Playbook'), 'Playbook', 'playbook', uniqueTags([...TRADE_PLAYBOOKS, ...usedMost((t) => (t.playbook ? [t.playbook] : []))]), { single: true });
-      const target = part('Liquidity target');
-      chipRow(target, 'Targets', 'targets', uniqueTags([...TRADE_TARGETS, ...usedMost((t) => t.targets || [])]));
-      const breakdown = part('Breakdown');
-      chipRow(breakdown, 'Confluences', 'confluences', uniqueTags([...TRADE_BREAKDOWN.confluences, ...usedMost((t) => t.confluences || [])]), { cls: 'is-confluence' });
-      chipRow(breakdown, 'Confirmations', 'confirmations', uniqueTags([...TRADE_BREAKDOWN.confirmations, ...usedMost((t) => t.confirmations || [])]), { cls: 'is-confirmation' });
-      chipRow(breakdown, 'Bonus', 'bonus', uniqueTags([...TRADE_BREAKDOWN.bonus, ...usedMost((t) => t.bonus || [])]), { cls: 'is-bonus' });
-      const later = fold(LQ ? card('After') : main, 'after', 'Excursion, post-loss and emotions', !!(this.f.mae || this.f.mfe || this.f.exitReason || this.f.postLoss || this.f.feelingsGood || this.f.feelingsBad));
-      const part2 = (title) => (LQ ? later : card(title));
-      const excursion = part2('Excursion & exit');
-      grid(excursion);
+      const setup = fold(card('Setup'), 'setup', 'Playbook, targets and breakdown', !!(this.f.playbook || this.f.targets || this.f.confluences || this.f.confirmations || this.f.bonus));
+      chipRow(setup, 'Playbook', 'playbook', uniqueTags([...TRADE_PLAYBOOKS, ...usedMost((t) => (t.playbook ? [t.playbook] : []))]), { single: true });
+      chipRow(setup, 'Targets', 'targets', uniqueTags([...TRADE_TARGETS, ...usedMost((t) => t.targets || [])]));
+      chipRow(setup, 'Confluences', 'confluences', uniqueTags([...TRADE_BREAKDOWN.confluences, ...usedMost((t) => t.confluences || [])]), { cls: 'is-confluence' });
+      chipRow(setup, 'Confirmations', 'confirmations', uniqueTags([...TRADE_BREAKDOWN.confirmations, ...usedMost((t) => t.confirmations || [])]), { cls: 'is-confirmation' });
+      chipRow(setup, 'Bonus', 'bonus', uniqueTags([...TRADE_BREAKDOWN.bonus, ...usedMost((t) => t.bonus || [])]), { cls: 'is-bonus' });
+      const later = fold(card('After'), 'after', 'Excursion, post-loss and emotions', !!(this.f.mae || this.f.mfe || this.f.exitReason || this.f.postLoss || this.f.feelingsGood || this.f.feelingsBad));
+      grid(later);
       price('Max adverse excursion (MAE)', 'mae', 'points against you');
       price('Max favourable excursion (MFE)', 'mfe', 'points in your favour');
-      at = excursion;
-      chipRow(excursion, 'Why it ended', 'exitReason', uniqueTags([...TRADE_EXIT_REASONS, ...usedMost((t) => (t.exitReason ? [t.exitReason] : []))]), { single: true });
-      const after = part2('Post-loss entry');
-      const afterField = tfField(after, 'Post-loss entry (revenge trade?)');
+      at = later;
+      chipRow(later, 'Why it ended', 'exitReason', uniqueTags([...TRADE_EXIT_REASONS, ...usedMost((t) => (t.exitReason ? [t.exitReason] : []))]), { single: true });
+      const afterField = tfField(later, 'Post-loss entry (revenge trade?)');
       seg(afterField, Object.entries(TRADE_POST_LOSS), this.f.postLoss, (v) => { this.f.postLoss = this.f.postLoss === v ? '' : v; this.redraw(() => this.onOpen()); }, 'Post-loss entry');
-      const feel = part2('Emotions & psychology');
-      chipRow(feel, 'Positive, what kept you disciplined?', 'feelingsGood', TRADE_FEELINGS.good, { tone: () => 'good' });
-      chipRow(feel, 'Negative, what hurt this trade?', 'feelingsBad', TRADE_FEELINGS.bad, { tone: () => 'bad' });
-      gradeRow(card('Performance'));
+      chipRow(later, 'Positive, what kept you disciplined?', 'feelingsGood', TRADE_FEELINGS.good, { tone: () => 'good' });
+      chipRow(later, 'Negative, what hurt this trade?', 'feelingsBad', TRADE_FEELINGS.bad, { tone: () => 'bad' });
+      gradeRow.call(this, card('Performance'));
     } else {
-      // Quick keeps a grade too, like LiquidJournal's Quick Log (1 to 5 on the keyboard picks one)
-      gradeRow(card('Grade'));
+      // Quick keeps a grade too (1 to 5 on the keyboard picks one)
+      gradeRow.call(this, card('Grade'));
     }
     function gradeRow(perf) {
       const gradeField = tfField(perf, 'Trade grade');
-      const grades = gradeField.createDiv({ cls: LQ ? 'vk-grades' : 'tvj-tf-grades' });
+      const grades = gradeField.createDiv({ cls: 'vk-grades' });
       for (const g of TRADE_GRADES) {
-        const pick = () => { self.f.grade = self.f.grade === g ? '' : g; grades.querySelectorAll(LQ ? '.vk-grade' : '.tvj-tf-grade').forEach((k) => { const on = k.textContent === self.f.grade; k.toggleClass('is-on', on); k.setAttr('aria-pressed', String(on)); }); };
-        if (LQ) { vkToggle(grades, g, self.f.grade === g, pick, { cls: `vk-grade is-${g === 'A+' ? 'aplus' : g.toLowerCase()}` }); continue; }
-        const b = grades.createEl('button', { cls: `tvj-tf-grade is-${g === 'A+' ? 'aplus' : g.toLowerCase()}`, text: g, attr: { 'aria-pressed': String(self.f.grade === g) } });
-        if (self.f.grade === g) b.addClass('is-on');
-        b.addEventListener('click', pick);
+        const pick = () => { this.f.grade = this.f.grade === g ? '' : g; grades.querySelectorAll('.vk-grade').forEach((k) => { const on = k.textContent === this.f.grade; k.toggleClass('is-on', on); k.setAttr('aria-pressed', String(on)); }); };
+        vkToggle(grades, g, this.f.grade === g, pick, { cls: `vk-grade is-${g === 'A+' ? 'aplus' : g.toLowerCase()}` });
       }
     }
 
     // ---- notes: thesis and notes (an edited trade keeps them in its note)
-    if (this.item) {
-    } else {
+    if (!this.item) {
       const notes = card('Notes');
       at = notes;
       if (full) formSetting(at).setName('Thesis').addTextArea((c) => { c.setPlaceholder(tx('Why this trade, before it happened')).setValue(this.f.thesis).onChange((v) => { this.f.thesis = v; }); });
       formSetting(at).setName('Notes').addTextArea((c) => { c.setPlaceholder(tx('What happened? What did you do well? What would you do differently?')).setValue(this.f.notes).onChange((v) => { this.f.notes = v; }); });
       if (window.ExcalidrawAutomate) {
-        formSetting(at).setName('Open an Excalidraw chart for this trade').setDesc('Draw on your screenshots; the drawing is embedded in the trade note.').setClass(LQ ? 'vk-inline' : 'tvj-tf-inline')
+        formSetting(at).setName('Open an Excalidraw chart for this trade').setDesc('Draw on your screenshots; the drawing is embedded in the trade note.').setClass('vk-inline')
           .addToggle((c) => c.setValue(!!this.withChart).onChange((v) => { this.withChart = v; }));
       }
     }
@@ -953,7 +725,7 @@ class NewTradeModal extends ThemedModal {
     const foot = new Setting(contentEl);
     if (this.item) foot.addButton((b) => b.setButtonText('Delete trade').onClick(() => this.remove()));
     foot.addButton((b) => b.setButtonText(this.item ? 'Save changes' : 'Save trade').setCta().onClick(() => this.save()));
-    if (LQ && foot.settingEl && foot.settingEl.createDiv) {
+    if (foot.settingEl && foot.settingEl.createDiv) {
       const left = foot.settingEl.createDiv({ cls: 'vk-tf-footleft' });
       if (foot.settingEl.prepend) foot.settingEl.prepend(left);
       const detail = vkButton(left, tx('More detail'), () => setMode(full ? 'quick' : 'full'), { kind: 'secondary' });
@@ -969,8 +741,7 @@ class NewTradeModal extends ThemedModal {
    *  each tag to remove it (from this trade if picked, or from the saved suggestions if unpicked), and a box for a name of your own. */
   chipRow(box, label, key, names, opts = {}) {
     const wrap = tfField(box, label, opts.cls);
-    const LQ = isLiquid(), ownCls = LQ ? 'vk-own' : 'tvj-tf-own';
-    const row = wrap.createDiv({ cls: LQ ? 'vk-tf-chips' : 'tvj-tf-chips' });
+    const row = wrap.createDiv({ cls: 'vk-tf-chips' });
     const chosen = () => this.f[key].split(',').map((x) => x.trim()).filter(Boolean);
     const settings = this.plugin && this.plugin.settings ? this.plugin.settings : null;
     const hiddenSet = () => new Set(((settings && settings.hiddenTags && settings.hiddenTags[key]) || []).map((x) => String(x).toLowerCase()));
@@ -1004,7 +775,7 @@ class NewTradeModal extends ThemedModal {
       const visibleNames = names.filter((n) => !hidden.has(String(n).toLowerCase()));
       for (const name of uniqueTags([...visibleNames, ...now])) {
         const on = lower.has(name.toLowerCase());
-        const item = row.createSpan({ cls: `${LQ ? 'vk-tag-chip' : 'tvj-tag-chip'}${on ? ' is-on' : ''}${opts.tone && opts.tone(name) ? ` is-${opts.tone(name)}` : ''}` });
+        const item = row.createSpan({ cls: `vk-tag-chip${on ? ' is-on' : ''}${opts.tone && opts.tone(name) ? ` is-${opts.tone(name)}` : ''}` });
         formChip(item, name, on, () => {
           // opts.single: one at a time (a playbook); tapping the chosen one clears it
           const next = on ? now.filter((x) => x.toLowerCase() !== name.toLowerCase()) : opts.single ? [name] : [...now, name];
@@ -1023,7 +794,7 @@ class NewTradeModal extends ThemedModal {
         });
       }
       // your own name: Enter adds it, chosen
-      const own = row.createEl('input', { cls: ownCls, attr: { type: 'text', placeholder: tx('+ your own'), 'aria-label': `${tx(label)}: ${tx('your own')}` } });
+      const own = row.createEl('input', { cls: 'vk-own', attr: { type: 'text', placeholder: tx('+ your own'), 'aria-label': `${tx(label)}: ${tx('your own')}` } });
       own.value = draft;
       own.addEventListener('input', () => { draft = own.value; });
       own.addEventListener('keydown', async (e) => {
@@ -1035,7 +806,7 @@ class NewTradeModal extends ThemedModal {
         this.f[key] = (opts.single ? [added] : uniqueTags([...chosen(), added])).join(', ');
         draft = '';
         draw();
-        const next = row.querySelector(`.${ownCls}`);
+        const next = row.querySelector('.vk-own');
         if (next) next.focus();
       });
     };
@@ -1046,19 +817,14 @@ class NewTradeModal extends ThemedModal {
   drawNoTrade(root) {
     const settings = this.plugin.settings;
     const draft = this.noTrade || (this.noTrade = { reason: '', note: '' });
-    const LQ = isLiquid();
     let box;
-    if (LQ) box = vkCard(root, { label: tx('No trade day'), cls: 'vk-tf-card vk-tf-notrade' });
-    else {
-      box = root.createDiv({ cls: 'tvj-tf-card tvj-tf-notrade' });
-      box.createDiv({ cls: 'tvj-tf-title', text: tx('No trade day') });
-    }
-    box.createDiv({ cls: LQ ? 'vk-hint' : 'tvj-muted tvj-tf-hint', text: tx('Staying out is a decision too. Log the day so it counts in your streak and your journal.') });
+    box = vkCard(root, { label: tx('No trade day'), cls: 'vk-tf-card vk-tf-notrade' });
+    box.createDiv({ cls: 'vk-hint', text: tx('Staying out is a decision too. Log the day so it counts in your streak and your journal.') });
     formSetting(box).setName('Date').addText((c) => { c.inputEl.type = 'date'; c.inputEl.max = isoDay(new Date()); c.setValue(this.f.date).onChange((v) => { this.f.date = v; }); });
     const reasons = tfField(box, 'Why did you stay out?');
-    const wrap = reasons.createDiv({ cls: LQ ? 'vk-tf-chips' : 'tvj-tf-chips' });
+    const wrap = reasons.createDiv({ cls: 'vk-tf-chips' });
     for (const r of NO_TRADE_REASONS) {
-      formChip(wrap, tx(r), draft.reason === r, () => { draft.reason = draft.reason === r ? '' : r; wrap.querySelectorAll(LQ ? '.vk-toggle' : '.tvj-chip').forEach((k) => { formChipSet(k, k.textContent === (draft.reason ? tx(draft.reason) : null)); }); });
+      formChip(wrap, tx(r), draft.reason === r, () => { draft.reason = draft.reason === r ? '' : r; wrap.querySelectorAll('.vk-toggle').forEach((k) => { formChipSet(k, k.textContent === (draft.reason ? tx(draft.reason) : null)); }); });
     }
     formSetting(box).setName('Notes').addTextArea((c) => c.setPlaceholder(tx('What did you see, and what did you leave alone?')).setValue(draft.note).onChange((v) => { draft.note = v; }));
     const foot = new Setting(root);
@@ -1079,11 +845,7 @@ class NewTradeModal extends ThemedModal {
     this.pictures = this.pictures || [];
     side.empty();
     let box;
-    if (isLiquid()) box = vkCard(side, { label: tx('Pictures'), cls: 'vk-tf-card tvj-tf-pictures' });
-    else {
-      box = side.createDiv({ cls: 'tvj-tf-card tvj-tf-pictures' });
-      box.createDiv({ cls: 'tvj-tf-title', text: tx('Pictures') });
-    }
+    box = vkCard(side, { label: tx('Pictures'), cls: 'vk-tf-card tvj-tf-pictures' });
     const drop = box.createDiv({ cls: 'tvj-tf-drop', attr: { tabindex: '0', role: 'button', 'aria-label': tx('Add pictures') } });
     const picker = box.createEl('input', { attr: { type: 'file', accept: 'image/*', multiple: '', hidden: '' } });
     const add = async (files) => {
@@ -1098,8 +860,8 @@ class NewTradeModal extends ThemedModal {
     this.addPictures = add;
     if (!this.pictures.length) {
       setIcon(drop.createDiv({ cls: 'tvj-tf-drop-icon tvj-import-icon' }), 'image-plus'); // the same mark as Import's file box
-      drop.createDiv({ text: tx('Drop screenshots here, or choose files') });
-      drop.createDiv({ cls: 'tvj-muted', text: /Mac|iP/.test(navigator.platform || '') ? tx('⌘V pastes one too') : tx('Ctrl+V pastes one too') });
+      drop.createDiv({ text: tx(this.app.isMobile ? 'Choose pictures' : 'Drop screenshots here, or choose files') });
+      if (!this.app.isMobile) drop.createDiv({ cls: 'tvj-muted', text: Platform.isMacOS ? tx('⌘V pastes one too') : tx('Ctrl+V pastes one too') });
     } else {
       const grid = drop.createDiv({ cls: 'tvj-tf-thumbs' });
       this.pictures.forEach((p, i) => {
@@ -1130,20 +892,21 @@ class NewTradeModal extends ThemedModal {
 
   /** Writes the pictures next to the trade note and embeds them at its end, under "## Pictures". */
   async savePictures(file) {
-    if (!this.pictures || !this.pictures.length || !file) return;
-    const names = [];
-    for (const [i, p] of this.pictures.entries()) {
-      const base = `${file.basename} ${i + 1}.${p.ext}`;
+    if (!file || !((this.pictures || []).length + (this.pictureNames || []).length)) return;
+    const names = this.pictureNames || (this.pictureNames = []); // written, and not in the note yet
+    while (this.pictures.length) {
+      const p = this.pictures[0], base = `${file.basename} ${names.length + 1}.${p.ext}`;
       const path = await this.app.fileManager.getAvailablePathForAttachment(base, file.path);
       const made = await this.app.vault.createBinary(path, p.data);
       names.push(made.name);
       URL.revokeObjectURL(p.url);
+      this.pictures.shift();
     }
-    this.pictures = [];
     await this.app.vault.process(file, (s) => {
       const embeds = names.map((n) => `![[${n}]]`).join('\n');
       return /\n## Pictures\n/.test(s) ? s.replace(/(\n## Pictures\n)/, `$1${embeds}\n`) : `${s.replace(/\s*$/, '')}\n\n## Pictures\n${embeds}\n`;
     });
+    this.pictureNames = [];
   }
 
   /** One save at a time: a second tap on Save (or Return on the last field, then Save) while the first is still
@@ -1151,7 +914,17 @@ class NewTradeModal extends ThemedModal {
   async save() {
     if (this.saving) return;
     this.saving = true;
-    try { await this.write(); } finally { this.saving = false; }
+    const key = this.item ? this.item.trade.id : 'new', unsaved = this.plugin.unsavedTrades || (this.plugin.unsavedTrades = new Map());
+    try {
+      await this.write();
+      if (this.saved) unsaved.delete(key);
+    } catch (e) {
+      if (this.saved) { unsaved.delete(key); throw e; }
+      console.error('Vision: trade not written', e);
+      // a full disk: the form stays, and comes back as it is when it is closed and opened again
+      unsaved.set(key, { f: this.f, pictures: this.pictures || [], pictureNames: this.pictureNames || [], id: this.tradeId, made: this.made });
+      notify(tx('The trade could not be saved. The disk may be full. Everything you typed stays in the form, so you can save it again.'));
+    } finally { this.saving = false; }
   }
 
   async write() {
@@ -1162,7 +935,7 @@ class NewTradeModal extends ThemedModal {
     const fees = Number.isFinite(num(f.fees)) ? num(f.fees) : 0, base = num(f.pnl);
     const parts = !pnlOnly && f.scaledOut ? parseExitLines(f.exitsText) : null;
     const trade = {
-      id: this.item ? this.item.trade.id : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
+      id: this.item ? this.item.trade.id : this.tradeId || (this.tradeId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`),
       date: f.date.trim(), time: f.time.trim() || '00:00', symbol: f.symbol.trim().toUpperCase(), direction: f.direction,
       entry: pnlOnly ? 0 : num(f.entry), exit: pnlOnly ? 0 : parts ? parts.exit : num(f.exit), stop: !pnlOnly && Number.isFinite(num(f.stop)) ? num(f.stop) : null,
       moveBe: !pnlOnly && Number.isFinite(num(f.moveBe)) ? num(f.moveBe) : null,
@@ -1231,14 +1004,18 @@ class NewTradeModal extends ThemedModal {
     if (this.item) {
       await this.plugin.updateTradeNote(this.item.file, trade);
       await this.savePictures(this.item.file);
+      this.saved = true;
       if (trade.account && isCounted(trade)) await this.plugin.addAccount(trade.account, '');
       notify(`Trade updated: ${money(netPnl(trade))}`);
       this.close();
       return;
     }
-    const file = await this.plugin.createTradeNote(trade);
+    if (this.made) await this.plugin.updateTradeNote(this.made, trade); // written the last time, before its pictures failed
+    const file = this.made || await this.plugin.createTradeNote(trade);
     if (file) {
+      this.made = file;
       await this.savePictures(file);
+      this.saved = true;
       // a missed or backtested trade touches no account: no last-used account, no max-loss or rule warnings
       if (trade.account && isCounted(trade)) {
         this.plugin.settings.lastAccount = trade.account;
@@ -1250,12 +1027,17 @@ class NewTradeModal extends ThemedModal {
         // did this trade take the account past its max loss?
         const before = this.plugin.getTrades().map((x) => x.trade).filter((t) => t.id !== trade.id);
         const info = this.plugin.settings.accountInfo;
-        if (!accountStatus(trade.account, before, info).blown && accountStatus(trade.account, [...before, trade], info).blown) {
+        const stBefore = accountStatus(trade.account, before, info);
+        const stAfter = accountStatus(trade.account, [...before, trade], info);
+        if (!stBefore.blown && stAfter.blown) {
           notify(`${trade.account} hit its max loss and is now marked as blown.`);
+        } else if (!stBefore.passedWarning && stAfter.passedWarning) {
+          new Notice(`⚠ ${trade.account}: ${passedBreachWarning(stAfter)}`, 9000);
         }
         // and what it brings close: the daily loss, the max loss, the size limit, consistency
         const news = (this.plugin.settings.calendarCache && this.plugin.settings.calendarCache.events) || [];
-        for (const w of tradeWarnings(challengeStatus(trade.account, [...before, trade], info), trade, isoDay(new Date()), news)) new Notice(`⚠ ${trade.account}: ${w}`, 9000);
+        const ch = challengeStatus(trade.account, [...before, trade], info), day = dateNow(); // by the firm's day, so on either side of midnight
+        for (const w of tradeWarnings(ch, trade, day, news)) new Notice(`⚠ ${trade.account}: ${w}`, 9000);
       }
       this.close();
       if (this.withChart) await this.plugin.openChart(file);
@@ -1280,7 +1062,7 @@ class NewTradeModal extends ThemedModal {
   async remove() {
     const t = this.item.trade;
     if (!(await labAsk(`Delete the trade ${t.symbol} ${t.direction} of ${t.date}? The note goes to the trash.`, { yes: labSay('Delete trade', 'Xoá lệnh') }))) return;
-    await this.app.vault.trash(this.item.file, true);
+    await toTrash(this.app, this.item.file);
     notify('Trade deleted.');
     this.close();
   }
@@ -1337,7 +1119,7 @@ class PyramidModal extends ThemedModal {
       const pnl = netPnl(merged);
       const result = info.createDiv({ cls: 'tvj-pyramid-result' });
       result.createSpan({ text: `→ ${merged.qty} @ ${Number(merged.entry.toFixed(2))}, ${tx('exit')} ${Number(merged.exit.toFixed(2))} · ` });
-      result.createSpan({ cls: isLiquid() ? 'tvj-money tvj-pyramid-pnl' : pnl < 0 ? 'tvj-neg' : 'tvj-pos', text: money(Math.round(pnl * 100) / 100) });
+      result.createSpan({ cls: 'tvj-money tvj-pyramid-pnl', text: money(Math.round(pnl * 100) / 100) });
     }
     new Setting(contentEl).setClass('tvj-pyramid-foot').addButton((b) => (combine = b).setButtonText(combineLabel(chosenNow().length)).setCta().setDisabled(!chosenNow().length).onClick(async () => {
       b.setDisabled(true);
@@ -1365,6 +1147,8 @@ class ImportCsvModal extends ThemedModal {
     this.platform = 'auto';
     this.pyramids = true; // combine trades that close at the same second (adds to one position)
     this.partials = true; // combine trades that share one entry and close in steps (scaling out)
+    this.updates = { grown: true, differs: false }; // which trades already in the journal are brought up to date
+    this.dayFirst = null; // the answer to "which number is the month", when the file cannot tell
     this.unpicked = new Set(); // ids of new trades unticked in the list; every new trade starts ticked
     this.rows = null;
     this.text = null;
@@ -1396,7 +1180,8 @@ class ImportCsvModal extends ThemedModal {
     });
     // time zones: what the file's clock is, and which clock the trades are kept in (remembered for next time)
     const settings = this.plugin.settings;
-    const zoneRow = new Setting(card('Time zone')).setName('From the file → to your journal').setClass('tvj-zone-row');
+    const zoneCard = card('Time zone');
+    const zoneRow = new Setting(zoneCard).setName('From the file → to your journal').setClass('tvj-zone-row');
     const zonePick = (key, label) => zoneRow.addDropdown((d) => {
       for (const [id, name] of TIME_ZONES) d.addOption(id, DST_ZONES[id] ? zoneLabel(id, name) : tx(name));
       d.selectEl.setAttribute('aria-label', tx(label));
@@ -1409,6 +1194,8 @@ class ImportCsvModal extends ThemedModal {
     const converting = zoneFrom && zoneTo && zoneFrom !== zoneTo;
     zoneRow.setDesc(converting ? (LANG === 'vi' ? 'Giờ trong tệp được đổi sang múi giờ bên phải, kể cả giờ mùa hè; ngày của lệnh đổi theo.' : 'The times in the file are moved to the zone on the right, daylight saving included; a trade\'s day moves with them.')
       : (LANG === 'vi' ? 'Bên trái: múi giờ của tệp. Bên phải: múi giờ bạn muốn giữ lệnh. Để "Như trong tệp" thì không đổi gì.' : 'Left: the clock the file was written in. Right: the clock to keep the trades in. Leave either on "As in the file" to change nothing.'));
+    // no zone for the file: nothing says whose clock its times are, so they are read as this computer's
+    if (!zoneFrom) zoneCard.createDiv({ cls: 'tvj-muted tvj-zone-here', text: tx("Vision takes the times as this computer's clock. If they are in another zone, pick the file's zone.") });
     // a zone with daylight saving on either side: its offset today and when it next moves, so the change isn't a surprise
     const moving = [zoneFrom, zoneTo].find((z) => DST_ZONES[z]);
     const next = converting && moving ? nextZoneChange(moving) : null;
@@ -1417,16 +1204,15 @@ class ImportCsvModal extends ThemedModal {
       const when = LANG === 'vi' ? `${da}/${mo}/${y}` : new Date(Date.UTC(y, mo - 1, da)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
       zoneRow.descEl.createDiv({ cls: 'tvj-zone-next', text: LANG === 'vi' ? `${city} hiện là ${now}; từ ${when} là ${gmtLabel(next.offset)}. Mỗi lệnh được đổi theo giờ của chính ngày đó.` : `${city} is ${now} now and ${gmtLabel(next.offset)} from ${when}. Each trade is converted by its own date's clock.` });
     }
-    this.zone = converting ? { from: zoneFrom, to: zoneTo } : null;
+    this.zone = zoneFrom && zoneTo ? { from: zoneFrom, to: zoneTo } : null; // two equal zones still say where a UTC file's times go
     const chosen = platformChoices().find((f) => f.id === this.platform);
     if (chosen && chosen.help) source.createDiv({ cls: 'tvj-muted tvj-import-help', text: tx(chosen.help) }); // how to get this platform's file
     if (!chosen) {
       // auto-detect: one short line, and the platforms it knows as chips (a chip picks that platform and shows how to export)
       const chips = source.createDiv({ cls: 'tvj-tf-chips tvj-import-platforms' });
       for (const f of platformChoices()) {
-        const LQ = isLiquid(); // Vision: the kit's chip button (an action, so no pressed state); Classic keeps the old chip
-        const chip = LQ ? vkPick(chips, '', null, { cls: 'vk-platform' }) : chips.createEl('button', { cls: 'tvj-chip' });
-        if (PLATFORM_LOGOS[f.id]) chip.createEl('img', { cls: LQ ? 'vk-platform-logo' : 'tvj-chip-logo', attr: { src: PLATFORM_LOGOS[f.id], alt: '' } });
+        const chip = vkPick(chips, '', null, { cls: 'vk-platform' });
+        if (PLATFORM_LOGOS[f.id]) chip.createEl('img', { cls: 'vk-platform-logo', attr: { src: PLATFORM_LOGOS[f.id], alt: '' } });
         chip.createSpan({ text: tx(f.label) });
         chip.addEventListener('click', () => { this.platform = f.id; this.render(); });
       }
@@ -1467,7 +1253,7 @@ class ImportCsvModal extends ThemedModal {
     const drop = fileCard.createDiv({ cls: `tvj-tf-drop tvj-import-drop${this.fileName ? ' has-file' : ''}`, attr: { tabindex: '0', role: 'button', 'aria-label': tx('Choose file') } });
     const input = fileCard.createEl('input', { type: 'file', attr: { accept: '.csv,.tsv,.txt,.md,.html,.htm,.xlsx,text/csv,text/html,text/markdown', hidden: '' } });
     setIcon(drop.createDiv({ cls: 'tvj-import-icon' }), this.fileName ? 'file-check' : 'file-up');
-    drop.createDiv({ cls: 'tvj-import-name', text: this.fileName || tx('Drop your export here, or choose a file') });
+    drop.createDiv({ cls: 'tvj-import-name', text: this.fileName || tx(this.app.isMobile ? 'Choose your file' : 'Drop your export here, or choose a file') });
     drop.createDiv({ cls: 'tvj-muted', text: this.fileName ? (this.rows ? `${Math.max(0, this.rows.length - 1)} ${tx('rows read')} · ${tx('click to choose another')}` : '') : 'CSV · TSV · HTML · Excel (.xlsx)' });
     drop.addEventListener('click', () => input.click());
     drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } });
@@ -1476,6 +1262,8 @@ class ImportCsvModal extends ThemedModal {
     const take = async (file) => {
       if (!file) return;
       this.fileName = file.name;
+      this.pastedNow = false;
+      this.dayFirst = null;
       this.unpicked = new Set();
       try {
         const read = await readExport(file.name, await file.arrayBuffer());
@@ -1487,7 +1275,7 @@ class ImportCsvModal extends ThemedModal {
         this.sheets = null;
         notify(`Could not read ${file.name}: ${e.message}`);
       }
-      this.render();
+      await this.compareAll();
     };
     input.addEventListener('change', () => take(input.files && input.files[0]));
     // or paste: a Markdown table (Notion), rows copied from Google Sheets or Excel, or CSV text
@@ -1497,22 +1285,28 @@ class ImportCsvModal extends ThemedModal {
       const area = fileCard.createEl('textarea', { cls: 'tvj-import-paste', attr: { rows: '7', spellcheck: 'false', placeholder: tx('Paste a Markdown table, or rows copied from Google Sheets or Excel, with the header row') } });
       area.value = this.pasted || '';
       const read = fileCard.createEl('button', { cls: 'mod-cta', text: tx('Read pasted trades') });
-      read.addEventListener('click', () => {
+      read.addEventListener('click', async () => {
         this.pasted = area.value;
         this.rows = pastedRows(area.value);
         this.sheets = null;
         this.text = area.value;
         this.fileName = tx('Pasted trades');
+        this.pastedNow = true;
+        this.dayFirst = null;
         this.unpicked = new Set();
         if (!this.rows.length) notify(tx('Nothing to read in the pasted text.'));
-        this.render();
+        await this.compareAll();
       });
     }
     drop.addEventListener('drop', (e) => { e.preventDefault(); drop.removeClass('is-over'); take(e.dataTransfer && e.dataTransfer.files[0]); });
     if (!this.rows) return;
 
-    const result = importPlatform(this.rows, this.account.trim(), this.platform, { pyramids: this.pyramids, partials: this.partials, sheets: this.sheets });
-    if (this.zone) result.trades = result.trades.map((t) => shiftTradeZone(t, this.zone.from, this.zone.to));
+    // your own journal, also while a review package is on screen, and missed and backtested trades too
+    const mine = this.plugin.getTrades('own', true).map((x) => ({ ...x, ids: importIdsOf(this.plugin.propertiesOf(x.file)) }));
+    const result = importPlatform(this.rows, this.account.trim(), this.platform, { have: mine.map((x) => x.trade), pyramids: this.pyramids, partials: this.partials, sheets: this.sheets, zone: this.zone, fileZone: zoneFrom, dayFirst: this.dayFirst,
+      // a file whose days are all 12 or lower: what this platform's files showed before, else how this computer writes dates
+      habit: (f) => { const seen = (settings.importDayFirst || {})[f.id]; return typeof seen === 'boolean' ? seen : !f.monthFirst && computerDayFirst(); } });
+    this.order = result.order && result.order.slashes ? { platform: result.format.id, dayFirst: result.order.dayFirst } : null;
     if (!result.format) {
       contentEl.createEl('p', { cls: 'tvj-neg', text: 'This file was not recognised. Pick the platform by hand, and check it is the export named under that platform.' });
       return;
@@ -1525,41 +1319,140 @@ class ImportCsvModal extends ThemedModal {
     if (this.accountChoice === '__file' && result.trades.length && result.trades.every((t) => !t.account)) {
       contentEl.createEl('p', { cls: 'tvj-warn', text: 'This file has no account names, so these trades would have no account. Pick an account above.' });
     }
-    const have = new Set(this.plugin.getTrades(null, true).map((x) => x.trade.id));
-    const fresh = result.trades.filter((t) => !have.has(t.id));
-    const isPicked = (t) => !have.has(t.id) && !this.unpicked.has(t.id);
+    if (result.order && result.order.ask) this.askDates(contentEl, result.order);
+    this.badLines(contentEl, result);
+    const matched = matchImport(result.trades, mine, result.combine, this.copies);
+    // a note that cannot be read (a price typed as words) still is its trade: it is named, and the trade is not added again
+    const broken = this.plugin.unreadableNotes(), brokenIds = new Set(broken.flatMap((n) => [n.id, ...n.ids]).filter(Boolean));
+    if (broken.length) contentEl.createEl('p', { cls: 'tvj-warn', text: `${LANG === 'vi' ? `${broken.length} ghi chú lệnh trong nhật ký không đọc được (giá, khối lượng hoặc ngày thiếu hay sai), nên không được tính. Lệnh của chúng không được nhập lại; hãy sửa:` : `${broken.length} trade note${broken.length === 1 ? '' : 's'} in the journal cannot be read (a price, size or date is missing or no number), so ${broken.length === 1 ? 'it is' : 'they are'} not counted. ${broken.length === 1 ? 'Its trade is' : 'Their trades are'} not imported again; correct:`} ${broken.slice(0, 20).map((n) => n.file.path.split('/').pop()).join(', ')}${broken.length > 20 ? ' …' : ''}` });
+    for (const m of matched) if (m.state === 'new' && rowIds(m.trade).some((id) => brokenIds.has(id))) m.state = 'have';
+    result.trades = matched.map((m) => m.trade);
+    const have = new Map(matched.filter((m) => m.state !== 'new').map((m) => [m.trade, m.state]));
+    const fresh = result.trades.filter((t) => !have.has(t));
+    const isPicked = (t) => !have.has(t) && !this.unpicked.has(t.id);
     const tiles = dialogStrip(contentEl);
-    const tile = (label, value, cls) => dialogTile(tiles, label, value, { valueCls: 'tvj-sim-value', tone: cls });
+    const tile = (label, value, cls) => dialogTile(tiles, label, value, { tone: cls });
     const pickedTile = tile('To import', '');
     tile('Already in the journal', String(result.trades.length - fresh.length));
     tile('Rows not readable', String(result.invalidRows));
     const netTile = tile('Net of the picked trades', '');
     if (result.open) tile('Still open, not imported', String(result.open));
     if (result.atLimit) contentEl.createEl('p', { cls: 'tvj-warn', text: LANG === 'vi' ? `File này có ${result.atLimit} lệnh đặt, mức tối đa nền tảng xuất ra, nên chỉ gồm các lệnh gần nhất.${result.skippedFills ? ` Nó bắt đầu giữa một lệnh: ${result.skippedFills} lệnh khớp đóng lệnh đó được bỏ qua.` : ''} Trade history có đầy đủ hơn.` : `This file holds ${result.atLimit} orders, the most the platform exports, so it has only the latest ones.${result.skippedFills ? ` It starts in the middle of a trade: the ${result.skippedFills} fill${result.skippedFills === 1 ? '' : 's'} closing it ${result.skippedFills === 1 ? 'is' : 'are'} left out.` : ''} Trade history has them all.` });
+    if (result.held && result.held.length) {
+      const some = result.held.slice(0, 3).map((h) => `${h.symbol} ${h.direction} ${h.qty} @ ${h.price} (${h.stamp.date} ${h.stamp.time}${this.account ? '' : h.account ? `, ${h.account}` : ''})`).join(', ') + (result.held.length > 3 ? ' …' : '');
+      contentEl.createEl('p', { cls: 'tvj-warn', text: LANG === 'vi'
+        ? `Còn mở ở cuối tệp: ${some}. Tệp lệnh khớp luôn được đọc như thể bạn chưa giữ gì lúc tệp bắt đầu, nên nếu chỉ nhập tệp ngày mai, lệnh khớp đóng vị thế này sẽ mở ra một lệnh ngược chiều. Hãy xuất một tệp từ ngày mở vị thế: lệnh đã có trong nhật ký không bị thêm lần nữa.`
+        : `Still open at the end of this file: ${some}. A file of fills is read as if you held nothing when it starts, so tomorrow's file on its own would turn the closing fill into a trade the wrong way round. Export one file from the day you opened the position: trades already in the journal are not added again.` });
+    }
+    const overlaps = matched.filter((m) => m.overlaps).length;
+    if (overlaps) contentEl.createEl('p', { cls: 'tvj-warn', text: LANG === 'vi' ? `${overlaps} lệnh trong tệp này dùng chung lệnh khớp với các lệnh trong nhật ký được ghép theo cách khác, nên không được thêm. Nếu nhật ký sai, hãy xoá các ghi chú đó rồi nhập một tệp bắt đầu trước khi bạn mở vị thế.` : `${overlaps} trade${overlaps === 1 ? ' in this file shares' : 's in this file share'} fills with trades in the journal that were paired another way, so ${overlaps === 1 ? 'it is' : 'they are'} not added. If the journal is wrong, delete those notes and import a file that starts before you opened the position.` });
+    const twins = matched.filter((m) => m.other), under = [...new Set(twins.map((m) => m.note.trade.account))].join(', ');
+    if (twins.length || this.copies) {
+      const line = contentEl.createEl('label', { cls: 'tvj-import-update' }), box = line.createEl('input', { type: 'checkbox' }), n = twins.length;
+      box.checked = !!this.copies; box.addEventListener('change', () => { this.copies = box.checked; this.render(); });
+      line.createDiv({ text: this.copies ? tx('Trades that are also in another account are added to this one too')
+        : LANG === 'vi' ? `${n} lệnh trong tệp giống hệt lệnh đã có trong tài khoản ${under}, nên không được thêm. Chọn ô này nếu bạn cũng vào các lệnh đó ở tài khoản này.`
+          : `${n} trade${n === 1 ? '' : 's'} in this file ${n === 1 ? 'is' : 'are'} already in account ${under}, the same in every figure, and ${n === 1 ? 'is' : 'are'} not added. Tick this if you took ${n === 1 ? 'it' : 'them'} in this account too.` });
+    }
+    const misread = matched.filter((m) => m.misread).length;
+    if (misread) contentEl.createEl('p', { cls: 'tvj-warn', text: LANG === 'vi' ? `${misread} lệnh trong nhật ký được một phiên bản cũ đọc khác với tệp này (ngày, chiều, khối lượng, giá hoặc tài khoản). Để sửa, hãy xoá các ghi chú đó rồi nhập lại tệp.` : `${misread} trade${misread === 1 ? '' : 's'} in the journal ${misread === 1 ? 'was' : 'were'} read differently by an older version (day, side, size, price or account). To correct ${misread === 1 ? 'it, delete that note' : 'them, delete those notes'} and import this file again.` });
     if (result.pyramids.groups) contentEl.createEl('p', { cls: 'tvj-muted', text: `${result.pyramids.legs} rows that closed together became ${result.pyramids.groups} trades with pyramid entries.` });
     if (result.partials && result.partials.groups) contentEl.createEl('p', { cls: 'tvj-muted', text: `${result.partials.legs} rows with the same entry became ${result.partials.groups} trades with partial exits.` });
+    if (result.unsure && result.unsure.length) {
+      const n = result.unsure.length, some = result.unsure.slice(0, 5).map((t) => `${t.symbol} ${t.direction} (${t.at})`).join(', ') + (n > 5 ? ' …' : '');
+      contentEl.createEl('p', { cls: 'tvj-warn', text: LANG === 'vi'
+        ? `Tệp không cho biết trong hai lệnh khớp cùng một giây, lệnh nào đến trước. Vì vậy chiều, khối lượng hoặc giá của ${n} lệnh chỉ là một cách đọc: ${some}. Hãy kiểm tra với nền tảng trước khi nhập.`
+        : `The file does not say which of two fills in one second came first, so the direction, size or prices of ${n} trade${n === 1 ? ' are' : 's are'} one reading of it, not a fact: ${some}. Check ${n === 1 ? 'it' : 'them'} against your platform before you import.` });
+    }
+    if ((result.pyramids.groups || (result.partials && result.partials.groups)) && result.trades.some((t) => t._minute && ((t.entries || []).length > 1 || (t.exits || []).length > 1))) {
+      contentEl.createEl('p', { cls: 'tvj-warn', text: 'This file gives times to the minute only, so rows that were joined could be separate trades. Switch Combine off to keep every row.' });
+    }
     if (result.unknownSymbols.length) contentEl.createEl('p', { cls: 'tvj-warn', text: `No point value known for: ${result.unknownSymbols.join(', ')}. They are imported with a point value of 1 — edit those trades afterwards.` });
     if (result.pnlMismatches) contentEl.createEl('p', { cls: 'tvj-warn', text: `${result.pnlMismatches} trade(s) have a recomputed P&L that differs from the PnL column in the file — check them after importing.` });
+    const older = { grown: matched.filter((m) => m.state === 'grown'), differs: matched.filter((m) => m.state === 'differs') };
+    const toUpdate = () => Object.keys(older).flatMap((k) => (this.updates[k] ? older[k] : []));
     let button = null;
     // ticking a box only updates the counts and the button, so a long list keeps its scroll position
     const refresh = () => {
       const chosen = result.trades.filter(isPicked);
-      const net = sum(chosen.map(netPnl));
+      const net = sumPnl(chosen);
       pickedTile.setText(`${chosen.length} of ${fresh.length}`);
       netTile.setText(cents(Math.round(net * 100) / 100));
-      if (isLiquid()) { netTile.toggleClass('is-lose', !!chosen.length && net < 0); netTile.toggleClass('is-gain', !!chosen.length && net >= 0); }
-      else netTile.className = `tvj-sim-value ${!chosen.length ? '' : net < 0 ? 'tvj-neg' : 'tvj-pos'}`;
-      if (button) button.setButtonText(tx(`Import ${chosen.length} trade${chosen.length === 1 ? '' : 's'}`)).setDisabled(!chosen.length);
+      netTile.toggleClass('is-lose', !!chosen.length && net < 0); netTile.toggleClass('is-gain', !!chosen.length && net >= 0);
+      const n = chosen.length, u = toUpdate().length, trades = (k) => `${k} trade${k === 1 ? '' : 's'}`;
+      if (button) button.setButtonText(!u ? tx(`Import ${trades(n)}`) : LANG === 'vi' ? (n ? `Nhập ${n} lệnh, cập nhật ${u}` : `Cập nhật ${u} lệnh`) : n ? `Import ${trades(n)}, update ${u}` : `Update ${trades(u)}`).setDisabled(!n && !u);
     };
+    this.updateLine(contentEl, 'grown', older.grown, refresh);
+    this.updateLine(contentEl, 'differs', older.differs, refresh);
     this.tradeList(contentEl, result.trades, have, refresh);
     new Setting(contentEl).addButton((b) => {
       button = b;
       b.setCta().onClick(async () => {
         b.setDisabled(true);
-        if (!(await this.importTrades(result.trades.filter(isPicked)))) b.setDisabled(false);
+        if (!(await this.importTrades(result.trades.filter(isPicked), toUpdate()))) b.setDisabled(false);
       });
     });
     refresh();
+  }
+
+  /** Reads the notes Obsidian has not got to yet, then shows what the file brings. */
+  async compareAll() {
+    await this.plugin.readUnseenNotes();
+    this.render();
+  }
+
+  /** What of the file is not imported: every line that could not be read, by its number, and why. */
+  badLines(parent, result) {
+    const vi = LANG === 'vi', bad = result.badLines || [], n = bad.length;
+    const say = (cls, text) => parent.createEl('p', { cls, text });
+    if (n) {
+      say('tvj-warn', vi ? `${n} dòng trong tệp không đọc được nên không được nhập. Hãy sửa trong tệp rồi nhập lại, hoặc thêm lệnh đó bằng tay.${result.fills ? ' Tệp này ghi từng lệnh khớp: các lệnh sau dòng hỏng của cùng một mã có thể bị ghép sai, nên hãy sửa tệp trước.' : ''}`
+        : `${n} line${n === 1 ? '' : 's'} of the file could not be read, so ${n === 1 ? 'it is' : 'they are'} not imported. Correct ${n === 1 ? 'it' : 'them'} in the file and import it again, or add the trade by hand.${result.fills ? ' This file holds single fills: the trades of the same symbol after a bad line can be paired wrong, so correct the file first.' : ''}`);
+      const why = vi ? { date: 'ngày giờ', symbol: 'mã', price: 'giá', size: 'khối lượng', side: 'chiều mua hay bán', fees: 'phí', pnl: 'lãi lỗ', cells: 'số ô không khớp với dòng tiêu đề', cut: 'tệp bị cắt ở dòng này', pair: 'thiếu dòng vào hoặc dòng ra của lệnh' }
+        : { date: 'the date or time', symbol: 'the symbol', price: 'a price', size: 'the size', side: 'the side, buy or sell', fees: 'the fees', pnl: 'the profit', cells: 'more or fewer cells than the heading', cut: 'the file is cut off here', pair: 'the other line of this trade is missing' };
+      const list = parent.createDiv({ cls: 'tvj-import-list' }), name = (b) => `${b.to ? (vi ? 'Dòng' : 'Lines') : vi ? 'Dòng' : 'Line'} ${b.line}${b.to ? ` ${vi ? 'đến' : 'to'} ${b.to}` : ''}${b.sheet ? ` (${b.sheet})` : ''}`;
+      for (const b of bad.slice(0, 200)) list.createDiv({ cls: 'tvj-muted', text: `${name(b)}: ${why[b.why] || b.why}${b.text ? ` · ${b.text.length > 160 ? `${b.text.slice(0, 160)} …` : b.text}` : ''}` });
+      if (n > 200) list.createDiv({ cls: 'tvj-muted', text: bad.slice(200).map(name).join(', ') });
+    }
+    if (this.rows.openEnd && !this.pastedNow && !bad.some((b) => b.line === this.rows.openEnd)) say('tvj-muted', vi ? `Dòng ${this.rows.openEnd} là dòng cuối và không có dấu xuống dòng. Nếu tệp bị cắt giữa chừng, hãy kiểm tra số cuối của dòng này.` : `Line ${this.rows.openEnd} is the last one and has no line break behind it. If the file was cut off, check the last figure of that line.`);
+    const k = result.repeated || 0, left = result.left || 0, known = result.knownFills || 0, inside = [...new Set(result.startsInside || [])], sheets = (result.unreadSheets || []).filter(Boolean);
+    if (k) say('tvj-muted', vi ? `${k} dòng có trong tệp hai lần, cùng một số lệnh, nên chỉ tính một lần.` : `${k} line${k === 1 ? ' is' : 's are'} in the file twice, with the same number, and ${k === 1 ? 'counts' : 'count'} once.`);
+    if (left) say('tvj-muted', vi ? `${left} dòng là lệnh đã huỷ hoặc chưa khớp, nên không có gì để nhập.` : `${left} line${left === 1 ? ' is an order' : 's are orders'} that ${left === 1 ? 'was' : 'were'} cancelled or not filled: nothing to import.`);
+    if (result.either) say('tvj-warn', vi ? `Tệp không cho biết dấu nào là dấu thập phân: ${result.either[0]} được đọc là ${result.either[1]}${result.either[2] ? `, không phải ${result.either[2]}` : ''}. Hãy kiểm tra giá trong danh sách trước khi nhập.` : `Nothing in the file tells which mark is the decimal one: ${result.either[0]} is read as ${result.either[1]}${result.either[2] ? `, not ${result.either[2]}` : ''}. Check the prices in the list before you import.`);
+    if (known) say('tvj-muted', vi ? `${known} lệnh khớp ở đầu tệp đóng các lệnh đã có trong nhật ký, nên được bỏ qua.` : `${known} fill${known === 1 ? '' : 's'} at the start of the file ${known === 1 ? 'belongs' : 'belong'} to trades the journal has already, and ${known === 1 ? 'is' : 'are'} left out.`);
+    if (inside.length) say('tvj-warn', vi ? `Tệp có vẻ bắt đầu khi bạn đang giữ vị thế: ${inside.join(', ')}. Lệnh khớp đóng vị thế đó sẽ thành một lệnh ngược chiều. Hãy xuất một tệp bắt đầu trước khi bạn mở vị thế.` : `The file seems to start inside a position: ${inside.join(', ')}. The fill that closes it would become a trade the wrong way round. Export a file that starts before you opened the position.`);
+    if (sheets.length) say('tvj-warn', vi ? `Các trang tính này không được đọc vì tiêu đề khác: ${sheets.join(', ')}.` : `These sheets of the workbook have another heading and are not read: ${sheets.join(', ')}.`);
+  }
+
+  /** Trades of the file that are in the journal with another size or exit: one tick for all of them, with what would change. */
+  updateLine(parent, kind, items, onChange) {
+    if (!items.length) return;
+    const n = items.length, many = n === 1 ? '' : 's';
+    const line = parent.createEl('label', { cls: 'tvj-import-update' });
+    const box = line.createEl('input', { type: 'checkbox' });
+    box.checked = this.updates[kind];
+    box.addEventListener('change', () => { this.updates[kind] = box.checked; onChange(); });
+    const words = line.createDiv();
+    words.createDiv({ text: kind === 'grown'
+      ? (LANG === 'vi' ? `Cập nhật ${n} lệnh đã lớn thêm từ lần nhập trước` : `Update ${n} trade${many} that ha${n === 1 ? 's' : 've'} grown since the last import`)
+      : (LANG === 'vi' ? `Cập nhật ${n} lệnh có khối lượng hoặc giá thoát khác với tệp này` : `Update ${n} trade${many} whose size or exit differ${n === 1 ? 's' : ''} from this file`) });
+    for (const { trade, note } of items.slice(0, 3)) {
+      const was = note.trade, now = grownTrade(was, trade), of = (t) => cents(Math.round(netPnl(t) * 100) / 100);
+      words.createDiv({ cls: 'tvj-muted', text: `${was.date} ${was.time} ${was.symbol} · ${was.qty} → ${now.qty} · ${of(was)} → ${of(now)}` });
+    }
+    if (n > 3) words.createDiv({ cls: 'tvj-muted', text: LANG === 'vi' ? `và ${n - 3} lệnh nữa` : `and ${n - 3} more` });
+    words.createDiv({ cls: 'tvj-muted', text: tx('Only the size, exit, fees and result change. Your notes, tags and review stay as they are.') });
+  }
+
+  /** A file whose days are all 12 or lower can be read two ways: its first dates in both, one of them lit. */
+  askDates(parent, order) {
+    const box = parent.createDiv({ cls: 'tvj-import-ask' });
+    box.createEl('p', { cls: 'tvj-warn', text: LANG === 'vi' ? 'Mọi ngày trong tệp đều từ 12 trở xuống, nên không biết số nào là tháng. Các lệnh đầu tiên là của ngày nào?' : 'Every day in this file is 12 or lower, so it cannot say which number is the month. When were the first trades?' });
+    const picks = box.createDiv({ cls: 'tvj-tf-chips' });
+    for (const dayFirst of [order.dayFirst, !order.dayFirst]) {
+      const on = dayFirst === order.dayFirst, label = order.ask.map((d) => readDate(d, dayFirst)).join(' · '), answer = () => { this.dayFirst = dayFirst; this.render(); };
+      formChip(picks, label, on, answer);
+    }
   }
 
   /** Every trade in the file in time order, with a tick box: new trades start ticked, trades already in the journal
@@ -1569,7 +1462,7 @@ class ImportCsvModal extends ThemedModal {
     head.createSpan({ cls: 'tvj-card-title', text: 'Trades in the file' });
     const boxes = [];
     const pick = (t, on) => { if (on) this.unpicked.delete(t.id); else this.unpicked.add(t.id); };
-    if (trades.filter((t) => !have.has(t.id)).length > 1) {
+    if (trades.filter((t) => !have.has(t)).length > 1) {
       const all = head.createSpan({ cls: 'tvj-import-all' });
       for (const [label, on] of [['Select all', true], ['Select none', false]]) {
         all.createEl('button', { cls: 'tvj-link', text: label }).addEventListener('click', () => {
@@ -1580,7 +1473,7 @@ class ImportCsvModal extends ThemedModal {
     }
     const list = parent.createDiv({ cls: 'tvj-import-list' });
     for (const t of [...trades].sort(byTime)) {
-      const done = have.has(t.id);
+      const done = have.has(t);
       const row = list.createEl('label', { cls: `tvj-import-row${done ? ' is-imported' : ''}` });
       const box = row.createEl('input', { type: 'checkbox' });
       box.checked = !done && !this.unpicked.has(t.id);
@@ -1594,22 +1487,41 @@ class ImportCsvModal extends ThemedModal {
       row.createSpan({ cls: `tvj-side ${t.direction === 'long' ? 'is-long' : 'is-short'}`, text: t.direction });
       row.createSpan({ cls: 'tvj-muted tvj-import-detail', text: `${t.qty} · ${t.entry} → ${t.exit}` });
       const p = Math.round(netPnl(t) * 100) / 100;
-      row.createSpan({ cls: `tvj-import-pnl ${done ? 'tvj-muted' : p < 0 ? 'tvj-neg' : 'tvj-pos'}`, text: done ? 'Already imported' : cents(p) });
+      row.createSpan({ cls: `tvj-import-pnl ${done ? 'tvj-muted' : p < 0 ? 'tvj-neg' : 'tvj-pos'}`, text: !done ? cents(p) : have.get(t) === 'grown' ? 'Has grown' : have.get(t) === 'differs' ? 'Differs' : 'Already imported' });
     }
   }
 
-  /** Writes the picked trades as notes; true when it went ahead. */
-  async importTrades(chosen) {
-    if (!chosen.length) return false;
-    if (this.accountChoice === '__new' && (!this.account || /[,:\n]/.test(this.account))) {
+  /** Writes the picked trades as notes and brings the notes of `updates` up to date; true when it went ahead. */
+  async importTrades(chosen, updates = []) {
+    if (!chosen.length && !updates.length) return false;
+    if (chosen.length && this.accountChoice === '__new' && (!this.account || /[,:\n]/.test(this.account))) {
       notify(this.account ? 'Account names cannot contain commas or colons.' : 'Type a name for the new account.');
       return false;
     }
     let done = 0;
-    for (const trade of chosen) if (await this.plugin.createTradeNote(trade, true)) done++;
-    if (this.account) this.plugin.settings.lastAccount = this.account;
+    try {
+      for (const trade of chosen) {
+        const file = await this.plugin.createTradeNote(trade, true), ids = rowIds(trade);
+        if (!file) continue;
+        done++;
+        if (ids.length > 1) await this.app.vault.process(file, (text) => withProperties(text, [['importIds', yamlList(ids), 'id']]));
+      }
+    } catch (e) {
+      // a full disk: what was written stays, and the same file brings the rest
+      console.error('Vision: trades not written', e);
+      notify(LANG === 'vi' ? `Chỉ ghi được ${done} trên ${chosen.length} lệnh. Ổ đĩa có thể đã đầy. Hãy nhập lại chính tệp này để thêm phần còn lại; lệnh đã có không bị thêm hai lần.` : `Only ${done} of ${chosen.length} trades could be written. The disk may be full. Import the same file again for the rest: trades already in the journal are not added twice.`);
+      await this.compareAll();
+      return true;
+    }
+    for (const { trade, note } of updates) await this.app.vault.process(note.file, (text) => withGrowth(text, note.trade, grownTrade(note.trade, trade), [...new Set([note.trade.id, ...note.ids, ...rowIds(trade)])]));
+    if (this.account && chosen.length) this.plugin.settings.lastAccount = this.account;
+    if (this.order) {
+      this.plugin.settings.importDayFirst = { ...this.plugin.settings.importDayFirst, [this.order.platform]: this.order.dayFirst };
+      await this.plugin.saveData(this.plugin.settings);
+    }
     for (const a of new Set(chosen.map((t) => t.account).filter(Boolean))) await this.plugin.addAccount(a, '');
-    notify(`Imported ${done} trades${this.account ? ` into ${this.account}` : ''}.`);
+    if (chosen.length) notify(`Imported ${done} trades${this.account ? ` into ${this.account}` : ''}.`);
+    if (updates.length) notify(LANG === 'vi' ? `Đã cập nhật ${updates.length} lệnh.` : `Updated ${updates.length} trade${updates.length === 1 ? '' : 's'}.`);
     this.close();
     return true;
   }
@@ -1639,7 +1551,7 @@ class PackageModal extends ThemedModal {
   async render() {
     const { contentEl } = this;
     const plugin = this.plugin;
-    const own = plugin.getTrades('own');
+    const own = plugin.getTrades('own', true); // missed and backtested trades are part of the journal, and keep their mark
     const groups = parseGroups(plugin.settings.groups);
     const picked = this.pickedItems ? null : new Set(filterScope(filterExportPeriod(own.map((x) => x.trade), this.period), this.accountScope, groups));
     const items = this.pickedItems || own.filter((x) => picked.has(x.trade));
@@ -1647,17 +1559,14 @@ class PackageModal extends ThemedModal {
     contentEl.empty();
     accentTitle(contentEl, 'h2', 'Share for review', undefined, 'last');
     const packages = plugin.reviewPackages();
-    if (isLiquid()) {
-      if (this.part === 'imported' && !packages.length) this.part = 'export';
-      const parts = [['export', tx('Export'), 'upload'], ['import', tx('Import'), 'download'], ...(packages.length ? [['imported', tx('Imported'), 'folder']] : [])];
-      vkTabs(contentEl, parts, this.part, async (k) => { this.part = k; await this.render(); stepIn(this); }, { cls: 'vk-package-tabs' });
-    }
-    // each part draws into its own box; in Vision only the chosen one is on screen
-    const part = (k) => { const box = contentEl.createDiv({ cls: `tvj-package-part is-${k}` }); if (isLiquid() && this.part !== k) box.style.display = 'none'; return box; };
+    if (this.part === 'imported' && !packages.length) this.part = 'export';
+    const parts = [['export', tx('Export'), 'upload'], ['import', tx('Import'), 'download'], ...(packages.length ? [['imported', tx('Imported'), 'folder']] : [])];
+    vkTabs(contentEl, parts, this.part, async (k) => { this.part = k; await this.render(); stepIn(this); }, { cls: 'vk-package-tabs' });
+    // each part draws into its own box; only the chosen one is on screen
+    const part = (k) => { const box = contentEl.createDiv({ cls: `tvj-package-part is-${k}` }); if (this.part !== k) box.addClass('tvj-off'); return box; };
 
     // ---- export ----
     const out = part('export');
-    if (!isLiquid()) out.createDiv({ cls: 'tvj-style-label', text: 'Export a package' });
     const controls = out.createDiv({ cls: 'tvj-options' });
     if (this.pickedItems) {
       controls.createSpan({ cls: 'tvj-muted', text: `${tx('Selected trades')} (${items.length})` });
@@ -1675,11 +1584,13 @@ class PackageModal extends ThemedModal {
     const range = dates.length ? (dates[0] === dates[dates.length - 1] ? dates[0] : `${dates[0]} to ${dates[dates.length - 1]}`) : '';
     const defaultName = `${plugin.settings.profileName || 'Trader'} ${range}`.trim();
     const tiles = dialogStrip(out);
-    const tile = (label, value) => dialogTile(tiles, label, value, { valueCls: 'tvj-sim-value' });
+    const tile = (label, value) => dialogTile(tiles, label, value);
     tile('Trades', String(items.length));
+    const left = this.pickedItems ? 0 : filterExportPeriod(own.map((x) => x.trade), this.period).length - items.length;
     tile('Drawings', String(pack.charts));
     tile('Screenshots', String(pack.images));
     tile('Package size', fileSize(pack.bytes));
+    if (left && !/^(account|group):/.test(this.accountScope)) out.createEl('p', { cls: 'tvj-warn', text: LANG === 'vi' ? `${left} lệnh của khoảng này không có trong gói vì thuộc tài khoản demo hoặc đã bị ẩn. Chọn tài khoản đó để xuất.` : `${left} trade${left === 1 ? '' : 's'} of this period ${left === 1 ? 'is' : 'are'} not in the package: ${left === 1 ? 'it is' : 'they are'} on a demo or a hidden account. Pick that account to export ${left === 1 ? 'it' : 'them'}.` });
     new Setting(out).setName('Package name').addText((c) => c.setPlaceholder(defaultName).setValue(this.name).onChange((v) => { this.name = v; }));
     new Setting(out).addButton((b) => b.setButtonText('Export package').setCta().setDisabled(!items.length).onClick(async () => {
       b.setDisabled(true);
@@ -1690,10 +1601,8 @@ class PackageModal extends ThemedModal {
 
     // ---- import ----
     const inn = part('import');
-    if (!isLiquid()) inn.createDiv({ cls: 'tvj-style-label', text: 'Import a package' });
     const pick = inn.createDiv({ cls: 'tvj-options' });
-    const input = pick.createEl('input', { type: 'file', attr: { accept: '.zip,application/zip' } });
-    input.style.display = 'none';
+    const input = pick.createEl('input', { cls: 'tvj-off', type: 'file', attr: { accept: '.zip,application/zip' } });
     pick.createEl('button', { text: 'Choose package (.zip)' }).addEventListener('click', () => input.click());
     pick.createSpan({ cls: 'tvj-muted', text: this.incoming ? this.incoming.fileName : 'No file chosen' });
     input.addEventListener('change', async () => {
@@ -1706,7 +1615,7 @@ class PackageModal extends ThemedModal {
         const manifest = JSON.parse(new TextDecoder().decode(entry.data));
         if (manifest.format !== 'truevision-journal-package') throw new Error('not a package');
         this.incoming = { fileName: file.name, files, root: entry.name.replace(/manifest\.json$/, ''), manifest };
-      } catch (e) {
+      } catch {
         this.incoming = null;
         notify('This file is not a TrueVision Journal package.');
       }
@@ -1726,7 +1635,6 @@ class PackageModal extends ThemedModal {
 
     if (packages.length) {
       const kept = part('imported');
-      if (!isLiquid()) kept.createDiv({ cls: 'tvj-style-label', text: 'Imported packages' });
       for (const pkg of packages) {
         const row = kept.createDiv({ cls: 'tvj-row' });
         row.createSpan({ text: pkg.name });
@@ -1799,6 +1707,8 @@ class ReviewModal extends ThemedModal {
     this.modalEl.addClass('tvj-review-modal');
     this.keys = (e) => this.onKey(e);
     this.modalEl.addEventListener('keydown', this.keys);
+    const file = this.item.file; // a review written elsewhere while this one is open is not written over
+    this.stood = file instanceof TFile ? this.app.vault.read(file).then((text) => ({ text: daySections(text).Review || '' }), () => undefined) : undefined;
     // your own questions (a review tree in the Logic folder) replace the built-in ones
     const own = this.plugin.ownReviewSteps ? await this.plugin.ownReviewSteps(netPnl(this.item.trade)) : null;
     if (own && own.length && !this.history.length) { this.steps = own; this.stepId = own[0].id; }
@@ -1817,7 +1727,7 @@ class ReviewModal extends ThemedModal {
   header(root) {
     const t = this.item.trade;
     const pnl = netPnl(t);
-    const outcome = pnl > 0 ? 'win' : pnl < 0 ? 'loss' : 'even';
+    const outcome = vcOutcome(pnl);
     const card = root.createDiv({ cls: `tvj-review-trade is-${outcome}` });
     const top = card.createDiv({ cls: 'tvj-review-top' });
     const who = top.createDiv();
@@ -1825,7 +1735,7 @@ class ReviewModal extends ThemedModal {
     title.createSpan({ text: t.symbol });
     title.createSpan({ cls: `tvj-review-side is-${t.direction}`, text: tx(t.direction === 'short' ? 'Short' : 'Long') });
     who.createDiv({ cls: 'tvj-muted tvj-review-when', text: [`${t.date} · ${t.time}`, t.account].filter(Boolean).join(' · ') });
-    top.createDiv({ cls: `tvj-review-pnl ${isLiquid() ? 'tvj-money' : pnl > 0 ? 'tvj-pos' : pnl < 0 ? 'tvj-neg' : ''}`, text: `${pnl > 0 ? '+' : ''}${money(Math.round(pnl * 100) / 100)}` });
+    top.createDiv({ cls: 'tvj-review-pnl tvj-money', text: `${pnl > 0 ? '+' : ''}${money(Math.round(pnl * 100) / 100)}` });
     const chips = card.createDiv({ cls: 'tvj-review-chips' });
     const chip = (label, value) => {
       const c = chips.createDiv({ cls: 'tvj-review-chip' });
@@ -1991,7 +1901,6 @@ class ReviewModal extends ThemedModal {
     return this.setups.flatMap((s) => setupRules(this.plugin.settings, s)).filter((r) => !seen.has(r.text) && seen.add(r.text));
   }
   renderRules(box) {
-    if (!isLiquid()) return;
     const rules = this.pickedRules();
     if (!rules.length) return;
     const head = box.createDiv({ cls: 'tvj-card-title tvj-review-label' });
@@ -2011,20 +1920,15 @@ class ReviewModal extends ThemedModal {
   }
 
   async finish(withTags) {
-    await this.plugin.saveReview(this.item.file, this.answers);
-    const t = this.item.trade;
-    if (withTags && isLiquid() && this.rulesTouched && this.item.file instanceof TFile) {
-      const rules = this.pickedRules();
-      const keptNow = rules.filter((r) => this.ruleKept.has(r.text)).map((r) => r.text), broken = rules.filter((r) => !this.ruleKept.has(r.text)).map((r) => r.text);
-      await this.app.fileManager.processFrontMatter(this.item.file, (fm) => {
-        if (keptNow.length) fm.rulesKept = keptNow; else delete fm.rulesKept;
-        if (broken.length) fm.rulesBroken = broken; else delete fm.rulesBroken;
-      });
-    }
+    const t = this.item.trade, file = this.item.file, answers = [...this.answers], setups = [...this.setups], mistakes = [...this.mistakes];
+    const rules = withTags && this.rulesTouched ? this.pickedRules().map((r) => r.text) : null;
+    const keptNow = (rules || []).filter((r) => this.ruleKept.has(r)), broken = (rules || []).filter((r) => !this.ruleKept.has(r));
     const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
-    if (withTags && this.item.file instanceof TFile && (!same(t.setups || [], this.setups) || !same(t.mistakes || [], this.mistakes))) {
-      await this.app.fileManager.processFrontMatter(this.item.file, (fm) => { fm.setups = this.setups; delete fm.setup; fm.mistakes = this.mistakes; });
-    }
+    const tagged = withTags && (!same(t.setups || [], setups) || !same(t.mistakes || [], mistakes));
+    const was = { setups: [...(t.setups || [])], mistakes: [...(t.mistakes || [])], kept: [...(t.rulesKept || [])], broken: [...(t.rulesBroken || [])] };
+    const tags = { rules: rules ? { kept: keptNow, broken } : null, tagged: tagged ? { setups, mistakes } : null, was };
+    this.plugin.keptText(`trade:${t.id}:review`); // a new review, not more of the last one
+    await this.plugin.writeKept(`trade:${t.id}:review`, answers, (meet) => this.plugin.writeReview(file, answers, tags, meet), async () => (file instanceof TFile ? daySections(await this.app.vault.read(file)).Review || '' : ''), { kind: 'review', id: t.id, tags }, await this.stood);
     this.phase = 'done';
     this.render();
   }
@@ -2096,7 +2000,7 @@ class PendingTradeSuggest extends ThemedModal {
     for (const x of items.slice(0, 400)) { if (!days.has(x.trade.date)) days.set(x.trade.date, []); days.get(x.trade.date).push(x); }
     for (const [date, ofDay] of days) {
       const head = list.createDiv({ cls: 'tvj-rq-day' });
-      const net = ofDay.reduce((acc, x) => acc + netPnl(x.trade), 0);
+      const net = sumPnl(ofDay.map((x) => x.trade));
       head.createSpan({ cls: 'tvj-rq-date', text: new Date(`${date}T12:00:00`).toLocaleDateString(vi ? 'vi-VN' : 'en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) });
       head.createSpan({ cls: 'tvj-muted', text: `${ofDay.length} ${tx(ofDay.length === 1 ? 'trade' : 'trades')}` });
       head.createSpan({ cls: `tvj-rq-net ${net < 0 ? 'tvj-neg' : 'tvj-pos'}`, text: money(Math.round(net * 100) / 100) });
@@ -2162,10 +2066,10 @@ class AddAccountModal extends ThemedModal {
     this.step = 0;
     this.demo = false; // a practice or contest account: left out of the All-accounts totals
     this.broker = ''; // a live account's broker
+    this.bought = ''; // the day it was bought, where the plan's rules hang on it
     this.view = 'firms'; // firms (pick one) → plans (its plans and sizes) → form (name, group, price)
     this.plan = '';
     this.unit = '$'; // the plan cards' amounts in dollars or as a % of the account size
-    this.showFunded = new Set(); // the cards turned over to their funded step
     this.pathOf = {}; // per card: which funded path its funded side shows (an index into fundedPaths)
     this.pricePath = ''; // how the plan is bought, for a firm that sells it more than one way (Topstep: No activation fee)
   }
@@ -2183,12 +2087,11 @@ class AddAccountModal extends ThemedModal {
     return { ...found, step, rules: rulesFromStep(found.firm, found.challenge, step) };
   }
 
-  /** Redraws in place: nothing slides in again, only a card just turned over flips. */
+  /** Redraws in place: nothing slides in again. */
   render() {
     this.still = true;
     this.keepScroll(() => this.draw());
     this.still = false;
-    this.flipped = '';
   }
 
   /** Moves to another view: the dialog eases to its new size while the view fades over. */
@@ -2234,82 +2137,42 @@ class AddAccountModal extends ThemedModal {
     // futures or CFD, like Trades | Daily: the firms of one market at a time, starting with the one you last traded
     if (!this.market) this.market = this.plugin.settings.lastMarket === 'cfd' ? 'cfd' : 'futures';
     const count = (m) => catalog.firms.filter((f) => firmMarket(f) === m).length;
-    const LQ = isLiquid(); // Vision draws this dialog's tabs, chips and tiles on the kit; Classic keeps its own
-    if (LQ) {
-      const mt = vkTabs(view, [['futures', tx('Futures')], ['cfd', tx('CFD')]], this.market, (m) => { this.market = m; this.redraw(() => this.render()); }, { cls: 'vk-market-tabs' });
-      for (const [m, b] of mt.vkTabs) b.createSpan({ cls: 'vk-tab-count', text: String(count(m)) });
-    } else {
-      const tabs = view.createDiv({ cls: 'tvj-tabs tvj-market-tabs' });
-      for (const [m, label] of [['futures', 'Futures'], ['cfd', 'CFD']]) {
-        const on = this.market === m;
-        const b = withPill(tabs.createEl('button', { cls: `tvj-tab${on ? ' is-active' : ''}`, attr: { 'aria-pressed': String(on) } }), on);
-        b.createSpan({ text: tx(label) });
-        b.createSpan({ cls: 'tvj-market-count', text: String(count(m)) });
-        b.addEventListener('click', () => { if (!on) { this.market = m; this.redraw(() => this.render()); } });
-      }
-    }
+    const mt = vkTabs(view, [['futures', tx('Futures')], ['cfd', tx('CFD')]], this.market, (m) => { this.market = m; this.redraw(() => this.render()); }, { cls: 'vk-market-tabs' });
+    for (const [m, b] of mt.vkTabs) b.createSpan({ cls: 'vk-tab-count', text: String(count(m)) });
     const searchAttr = { placeholder: 'Search firms', 'aria-label': 'Search firms' };
-    const search = LQ
-      ? view.createEl('label', { cls: 'vk-field vk-search' }).createEl('input', { type: 'search', attr: searchAttr })
-      : view.createEl('input', { type: 'search', cls: 'tvj-firm-search', attr: searchAttr });
+    const search = view.createEl('label', { cls: 'vk-field vk-search' }).createEl('input', { type: 'search', attr: searchAttr });
     // only the firms that take traders from Vietnam (per Prop Firm Match's restricted-country lists), the trusted ones first
     const vnOn = !!this.plugin.settings.firmsVietnamOnly;
     const vnTitle = tx('Hides firms that list Vietnam as a restricted country. Source: Prop Firm Match.');
-    const vnChip = LQ ? vkToggle(view, tx('Vietnam only'), vnOn, null, { title: vnTitle, cls: 'vk-firm-vn' }) : view.createEl('button', { cls: `tvj-firm-vn${vnOn ? ' is-on' : ''}`, text: tx('Vietnam only'), attr: { 'aria-pressed': String(vnOn), title: vnTitle } });
+    const vnChip = vkToggle(view, tx('Vietnam only'), vnOn, null, { title: vnTitle, cls: 'vk-firm-vn' });
     vnChip.addEventListener('click', async () => { this.plugin.settings.firmsVietnamOnly = !vnOn; await this.plugin.saveData(this.plugin.settings); this.redraw(() => this.render()); });
-    const grid = view.createDiv({ cls: LQ ? 'vk-aa-list' : 'tvj-firm-grid' });
-    if (LQ) view.appendChild(vnChip); // Vision: a quiet link under the list, at the right
+    const grid = view.createDiv({ cls: 'vk-aa-list' });
+    view.appendChild(vnChip); // a quiet link under the list, at the right
     const tiles = [];
     const rank = (f) => { const tier = firmTrustTier(f.name), vn = (FIRM_TRUST[f.name] || {}).vn; return (vn === 'yes' ? 0 : vn === 'unknown' || !vn ? 2 : 4) + (tier === 'trusted' ? 0 : 1); };
     const shown = catalog.firms.filter((x) => firmMarket(x) === this.market && !(vnOn && (FIRM_TRUST[x.name] || {}).vn === 'no'));
     if (vnOn) shown.sort((x, y) => rank(x) - rank(y));
     for (const f of shown) {
-      if (LQ) { tiles.push([`${f.name} ${firmLabel(f.name)}`.toLowerCase(), this.firmRow(grid, f)]); continue; }
-      const tile = grid.createEl('button', { cls: 'tvj-firm-tile' });
-      this.mark(tile, f.name);
-      const words = tile.createDiv({ cls: LQ ? 'vk-tile-text' : 'tvj-firm-tile-text' });
-      words.createDiv({ cls: LQ ? 'vk-tile-name' : 'tvj-firm-name', text: firmLabel(f.name) });
-      words.createDiv({ cls: LQ ? 'vk-tile-sub' : 'tvj-muted', text: firmSummary(f) });
-      // its platforms on one faint line under that, cut short with … when they don't fit (the plans header has them all)
-      const platforms = firmPlatforms(f);
-      if (platforms) words.createDiv({ cls: LQ ? 'vk-tile-platforms' : 'tvj-firm-platforms', text: platforms, attr: { title: platforms } });
-      const trust = FIRM_TRUST[f.name];
-      if (trust) {
-        const badges = words.createDiv({ cls: LQ ? 'vk-tile-badges' : 'tvj-firm-badges', attr: { title: `${firmTrustLine(f.name)} · Prop Firm Match, 2026-11-20` } });
-        const vnText = trust.vn === 'yes' ? tx('Takes Vietnam') : trust.vn === 'no' ? tx('Not in Vietnam') : tx('Vietnam: ask the firm');
-        if (LQ) vkChip(badges, vnText, trust.vn === 'yes' ? 'gain' : trust.vn === 'no' ? 'lose' : '');
-        else badges.createSpan({ cls: `tvj-firm-badge is-vn-${trust.vn}`, text: vnText });
-        const tier = firmTrustTier(f.name);
-        if (tier) {
-          const tierText = tx(tier === 'trusted' ? 'Trusted' : 'Newer or few reviews');
-          if (LQ) vkChip(badges, tierText, tier === 'trusted' ? 'accent' : '');
-          else badges.createSpan({ cls: `tvj-firm-badge is-${tier}`, text: tierText });
-        }
-        const line = firmTrustLine(f.name);
-        if (line) badges.createSpan({ cls: LQ ? 'vk-tile-line' : 'tvj-firm-trust-line', text: line });
-      }
-      tile.createSpan({ cls: 'tvj-firm-go', text: '›' });
-      tile.addEventListener('click', () => this.openFirm(f));
-      tiles.push([`${f.name} ${firmLabel(f.name)}`.toLowerCase(), tile]);
+      tiles.push([`${f.name} ${firmLabel(f.name)}`.toLowerCase(), this.firmRow(grid, f)]);
     }
     // what you typed stays when the market changes or you come back from a firm's plans
     const filter = () => {
       this.query = search.value;
       const q = search.value.trim().toLowerCase();
-      for (const [name, tile] of tiles) tile.style.display = !q || name.includes(q) ? '' : 'none';
+      for (const [name, tile] of tiles) tile.toggleClass('tvj-off', !!q && !name.includes(q));
     };
     search.value = this.query || '';
     if (search.value) filter();
     search.addEventListener('input', filter);
     if (!this.name) window.setTimeout(() => search.focus(), 0);
-    view.createDiv({ cls: LQ ? 'vk-or' : 'tvj-firm-or', text: 'or' });
-    const others = view.createDiv({ cls: LQ ? 'vk-tile-grid' : 'tvj-firm-others' });
+    view.createDiv({ cls: 'vk-or', text: 'or' });
+    const others = view.createDiv({ cls: 'vk-tile-grid' });
     for (const [key, title, sub] of [['', 'Live account', 'Your own money at a broker'], ['__custom', 'Another firm', 'Type its rules after adding it']]) {
-      const tile = others.createEl('button', { cls: LQ ? 'vk-tile is-plain' : 'tvj-firm-tile is-plain' });
-      const words = tile.createDiv({ cls: LQ ? 'vk-tile-text' : 'tvj-firm-tile-text' });
-      words.createDiv({ cls: LQ ? 'vk-tile-name' : 'tvj-firm-name', text: title });
-      words.createDiv({ cls: LQ ? 'vk-tile-sub' : 'tvj-muted', text: sub });
-      tile.createSpan({ cls: LQ ? 'vk-tile-go' : 'tvj-firm-go', text: '›' });
+      const tile = others.createEl('button', { cls: 'vk-tile is-plain' });
+      const words = tile.createDiv({ cls: 'vk-tile-text' });
+      words.createDiv({ cls: 'vk-tile-name', text: title });
+      words.createDiv({ cls: 'vk-tile-sub', text: sub });
+      tile.createSpan({ cls: 'vk-tile-go', text: '›' });
       tile.addEventListener('click', () => { this.firmName = key; this.challengeId = ''; this.step = 0; this.go('form'); });
     }
   }
@@ -2344,15 +2207,8 @@ class AddAccountModal extends ThemedModal {
     const platforms = firmPlatforms(firm);
     if (platforms) title.createDiv({ cls: 'tvj-firm-platforms', text: platforms });
     const unitLabel = (u) => (u === '$' ? 'Show dollars' : 'Show % of the account');
-    if (isLiquid()) {
-      const units = vkTabs(head, [['$', '$'], ['%', '%']], this.unit, (u) => { this.unit = u; this.redraw(() => this.render()); }, { cls: 'vk-firm-units' });
-      for (const [u, b] of units.vkTabs) b.setAttribute('aria-label', unitLabel(u));
-    } else {
-      const units = head.createDiv({ cls: 'tvj-seg' });
-      for (const u of ['$', '%']) {
-        units.createEl('button', { text: u, cls: this.unit === u ? 'is-active' : '', attr: { 'aria-label': unitLabel(u) } }).addEventListener('click', () => { this.unit = u; this.redraw(() => this.render()); });
-      }
-    }
+    const units = vkTabs(head, [['$', '$'], ['%', '%']], this.unit, (u) => { this.unit = u; this.redraw(() => this.render()); }, { cls: 'vk-firm-units' });
+    for (const [u, b] of units.vkTabs) b.setAttribute('aria-label', unitLabel(u));
 
     // a tab per product (LucidPro, Trading Combine); its options (DLL On / Off, EOD or intraday) as a switch under it
     const plans = firmPlans(firm);
@@ -2372,48 +2228,27 @@ class AddAccountModal extends ThemedModal {
       };
       // a product keeps the option picked before (DLL Off stays DLL Off) when it has it
       const goFamily = (name) => pickPlan(plans.find((x) => family(x) === name && option(x) === option(plan)) || subOf(name).first);
-      if (isLiquid()) {
-        // kit pills; each one's line (1-step evaluation ...) is its tooltip and the chosen one's shows under the row
-        const ft = vkTabs(view, families.map((n) => [n, n]), family(plan), goFamily, { size: 'm', cls: 'vk-plan-families' });
-        for (const [n, b] of ft.vkTabs) b.setAttribute('title', subOf(n).text);
-        view.createDiv({ cls: 'vk-plan-sub', text: subOf(family(plan)).text });
-      } else {
-        const tabs = view.createDiv({ cls: 'tvj-plan-tabs' });
-        for (const name of families) {
-          const tab = tabs.createEl('button', { cls: `tvj-plan-tab${name === family(plan) ? ' is-active' : ''}` });
-          tab.createDiv({ cls: 'tvj-plan-tab-name', text: name });
-          tab.createDiv({ cls: 'tvj-plan-tab-sub', text: subOf(name).text });
-          tab.addEventListener('click', () => goFamily(name));
-        }
-      }
+      // kit pills; each one's line (1-step evaluation ...) is its tooltip and the chosen one's shows under the row
+      const ft = vkTabs(view, families.map((n) => [n, n]), family(plan), goFamily, { size: 'm', cls: 'vk-plan-families' });
+      for (const [n, b] of ft.vkTabs) b.setAttribute('title', subOf(n).text);
+      view.createDiv({ cls: 'vk-plan-sub', text: subOf(family(plan)).text });
     }
     const options = plans.filter((x) => family(x) === family(plan));
     // the plan's options (DLL On / Off) and, for a firm that sells it more than one way, how it is bought
     const ways = pricePaths(firm.name, plan.challenges[0]);
     if (options.length > 1 || ways.length > 1) {
       const bar = view.createDiv({ cls: 'tvj-plan-options' });
-      const LQ = isLiquid();
       if (options.length > 1) {
-        if (LQ) vkTabs(bar, options.map((x) => [x, option(x)]), plan, pickPlan);
-        else {
-          const seg = bar.createDiv({ cls: 'tvj-seg' });
-          for (const x of options) seg.createEl('button', { text: option(x), cls: x === plan ? 'is-active' : '' }).addEventListener('click', () => pickPlan(x));
-        }
+        vkTabs(bar, options.map((x) => [x, option(x)]), plan, pickPlan);
       }
       if (ways.length > 1) {
         const now = ways.includes(this.pricePath) ? this.pricePath : ways[0];
         const goWay = (w) => { this.pricePath = w; this.redraw(() => this.render()); };
-        if (LQ) vkTabs(bar, ways.map((w) => [w, w]), now, goWay);
-        else {
-          const seg = bar.createDiv({ cls: 'tvj-seg' });
-          for (const w of ways) seg.createEl('button', { text: w, cls: w === now ? 'is-active' : '' }).addEventListener('click', () => goWay(w));
-        }
+        vkTabs(bar, ways.map((w) => [w, w]), now, goWay);
       }
     }
 
-    if (isLiquid()) { this.drawPlanTable(view, firm, plan.challenges); return; }
-    const cards = view.createDiv({ cls: 'tvj-plan-cards' });
-    for (const ch of plan.challenges) this.drawPlanCard(cards, firm, ch);
+    this.drawPlanTable(view, firm, plan.challenges);
   }
 
   /** Everything one account size says at one stage (its funded side when `wantFunded`): the balance line and the rules. */
@@ -2437,7 +2272,7 @@ class AddAccountModal extends ThemedModal {
     const goal = target ? start + target : payoutAt !== null && payoutAt > start ? payoutAt : null;
     const low = start - (maxLoss || 0), high = goal === null ? start : goal;
 
-    // the rows, the same lines in either look
+    // the rows
     const lines = [];
     const row = (label, value, note) => lines.push([label, value, note]);
     const DD = { static: 'Static', eod: 'EOD trailing', intraday: 'Intraday trailing' };
@@ -2447,14 +2282,16 @@ class AddAccountModal extends ThemedModal {
     else row('Buffer to first payout', payoutAt !== null && payoutAt > start ? amount(payoutAt - start) : payoutAt !== null ? tx('None') : '—');
     row('Max loss', maxLoss ? amount(maxLoss) : '—', maxLoss && DD[r.drawdown] ? tx(DD[r.drawdown]) : '');
     row('Daily loss', positive(r.dailyLoss) ? amount(r.dailyLoss) : tx('None'), positive(r.dailyLoss) && r.dailyHard === false ? tx('pauses the day') : '');
-    row('Contracts', minis ? `${minis} ${tx('minis')} / ${minis * micros} ${tx('micros')}` : '—');
+    row('Contracts', positive(r.microsOnly) ? `${r.microsOnly} ${tx('micros')}` : minis ? `${minis} ${tx('minis')} / ${minis * micros} ${tx('micros')}` : '—');
+    if (positive(r.endsAfterDays)) row('Time limit', `${r.endsAfterDays} ${tx('days')}`);
     row('Min days', positive(r.minDays) ? String(r.minDays) : '—');
     row('Consistency', positive(r.consistency) ? `${r.consistency}%` : '—');
     // what it costs: the plan's list price with its activation fee; the funded side does not repeat it
     const price = planPrice(firm.name, base, this.pricePath);
     const deal = !turned ? planDeal(firm.name, base, price) : null;
     const fee = price && !turned ? (price.activation ? `+ ${money(price.activation)} ${tx('activation')}` : price.path ? tx('no activation fee') : '') : '';
-    if (!PLAN_PRICES.firms[firm.name]) { /* no price row */ }
+    if (base.sold === false) { if (!turned || index === 0) row('List price', tx('No longer sold')); }
+    else if (!PLAN_PRICES.firms[firm.name]) { /* no price row */ }
     else if (deal) row('Sale price', priceText(deal.price), [`${tx('was')} ${priceText(price)}`, deal.code, fee].filter(Boolean).join(' · '));
     else if (!turned || index === 0) row('List price', price ? priceText(price) : '—', fee);
 
@@ -2534,84 +2371,6 @@ class AddAccountModal extends ThemedModal {
     if (facts.funded >= 0) vkButton(keys, tx('Log funded'), () => this.logPlan(firm, base, facts.path, facts.funded), { kind: evalFirst ? 'secondary' : 'primary' });
   }
 
-  /** One account size: the balance line from fail to target, its rules, and Log eval / Log funded. */
-  drawPlanCard(parent, firm, base) {
-    const LQ = isLiquid(); // Vision draws it on the kit (the same card as the Accounts screen); Classic keeps its own
-    const { paths, path, funded, turned, ch, index, step, start, amount, nameText, maxLoss, target, goal, low, high, lines } = this.planFacts(firm, base, this.showFunded.has(base.id));
-    const pick = (i) => this.logPlan(firm, base, path, i);
-    const flip = () => {
-      if (turned) this.showFunded.delete(base.id); else this.showFunded.add(base.id);
-      this.flipped = base.id;
-      this.render();
-    };
-    const evalFirst = base.steps[0].stage === 'evaluation';
-
-    if (LQ) {
-      const body = vkCard(parent, { label: tx('Account size'), chip: { text: tx(STAGE_LABELS[step.stage] || step.stage), tone: step.stage === 'evaluation' ? '' : 'accent' }, cls: `vk-plan${turned ? ' is-funded' : ''}${this.flipped === base.id ? ' is-flipping' : ''}` });
-      vkFigure(body, sizeLabel(ch.size), nameText, { size: 'l' });
-      if (turned && paths.length > 1) {
-        const tabs = vkTabs(body, paths.map((x, i) => [i, x.name]), Math.min(this.pathOf[base.id] || 0, paths.length - 1), (i) => { this.pathOf[base.id] = i; this.redraw(() => this.render()); }, { cls: 'vk-plan-path' });
-        tabs.setAttribute('aria-label', tx('Funded path'));
-      }
-      // the balance line: where the account fails, where it starts and where it passes (the knob sits on the start)
-      if (maxLoss || goal !== null) {
-        const labels = {};
-        if (maxLoss) labels.low = [money(low), tx('Fail below')];
-        labels.start = [money(start), tx('Start')];
-        if (goal !== null) labels.high = [money(high), tx(target ? 'Target' : 'First payout')];
-        vkTrack(body, { low, start, high, now: start, labels });
-      }
-      vkRows(body, lines.map(([label, value, note]) => [tx(label), value, note || '']));
-      const actions = body.createDiv({ cls: 'vk-plan-actions' });
-      if (funded > 0) vkButton(actions, tx(turned ? '↺ Evaluation' : '↺ Funded details'), flip, { kind: 'quiet' });
-      const log = actions.createDiv({ cls: 'vk-plan-log' });
-      if (evalFirst) vkButton(log, tx('Log eval'), () => pick(0), { kind: 'primary' });
-      if (funded >= 0) vkButton(log, tx('Log funded'), () => pick(funded), { kind: evalFirst ? 'secondary' : 'primary' });
-      return;
-    }
-
-    const card = parent.createDiv({ cls: `tvj-plan-card${turned ? ' is-funded' : ''}${this.flipped === base.id ? ' is-flipping' : ''}` });
-    const top = card.createDiv({ cls: 'tvj-plan-card-top' });
-    top.createDiv({ cls: 'tvj-tile-label', text: 'Account size' });
-    top.createDiv({ cls: `tvj-plan-stage${step.stage === 'evaluation' ? '' : ' is-funded'}`, text: tx(STAGE_LABELS[step.stage] || step.stage) });
-    card.createDiv({ cls: 'tvj-plan-size', text: sizeLabel(ch.size) });
-    card.createDiv({ cls: 'tvj-muted tvj-plan-name', text: nameText });
-
-    if (turned && paths.length > 1) {
-      const seg = card.createDiv({ cls: 'tvj-seg tvj-plan-path', attr: { 'aria-label': 'Funded path' } });
-      paths.forEach((x, i) => seg.createEl('button', { text: x.name, cls: x === path ? 'is-active' : '' }).addEventListener('click', () => { this.pathOf[base.id] = i; this.redraw(() => this.render()); }));
-    }
-    // the balance line: where the account fails, where it starts and where it passes
-    if (maxLoss || goal !== null) {
-      const at = high > low ? ((start - low) / (high - low)) * 100 : 0;
-      const bar = card.createDiv({ cls: 'tvj-plan-bar' });
-      bar.createDiv({ cls: 'tvj-plan-bar-loss' }).style.width = `${at}%`;
-      bar.createDiv({ cls: 'tvj-plan-bar-gain' }).style.width = `${100 - at}%`;
-      const dot = bar.createDiv({ cls: 'tvj-plan-bar-dot' });
-      dot.style.left = `${at}%`;
-      const marks = card.createDiv({ cls: 'tvj-plan-marks' });
-      for (const [value, label, show] of [[low, 'Fail below', !!maxLoss], [start, 'Start', true], [high, target ? 'Target' : 'First payout', goal !== null]]) {
-        const m = marks.createDiv({ cls: show ? '' : 'is-empty' });
-        m.createDiv({ cls: 'tvj-plan-mark-value', text: show ? money(value) : '' });
-        m.createDiv({ cls: 'tvj-muted', text: show ? label : '' });
-      }
-    }
-
-    const rows = card.createDiv({ cls: 'tvj-plan-rows' });
-    for (const [label, value, note] of lines) {
-      const line = rows.createDiv({ cls: 'tvj-plan-row' });
-      line.createSpan({ cls: 'tvj-muted', text: label });
-      const v = line.createSpan({ cls: 'tvj-plan-row-value', text: value });
-      if (note) v.createSpan({ cls: 'tvj-plan-row-note', text: ` ${note}` });
-    }
-
-    const actions = card.createDiv({ cls: 'tvj-plan-actions' });
-    if (funded > 0) actions.createEl('button', { cls: 'tvj-plan-flip', text: turned ? '↺ Evaluation' : '↺ Funded details' }).addEventListener('click', flip);
-    const log = actions.createDiv({ cls: 'tvj-plan-log' });
-    if (evalFirst) log.createEl('button', { text: 'Log eval', cls: 'mod-cta' }).addEventListener('click', () => pick(0));
-    if (funded >= 0) log.createEl('button', { text: 'Log funded' }).addEventListener('click', () => pick(funded));
-  }
-
   /** The last view: what you picked, then the account's name, group, demo switch, balance and price. */
   drawForm(view, firm) {
     const head = view.createDiv({ cls: 'tvj-firm-head' });
@@ -2633,7 +2392,7 @@ class AddAccountModal extends ThemedModal {
       const chips = pick.controlEl.createDiv({ cls: 'tvj-tf-chips tvj-broker-chips' });
       const known = LIVE_BROKERS.some(([b]) => b === this.broker);
       for (const [b, market] of LIVE_BROKERS) {
-        const chip = isLiquid() ? vkToggle(chips, b, this.broker === b, null, { title: tx(market) }) : chips.createEl('button', { cls: `tvj-chip${this.broker === b ? ' is-active' : ''}`, text: b, attr: { 'aria-pressed': String(this.broker === b), title: tx(market) } });
+        const chip = vkToggle(chips, b, this.broker === b, null, { title: tx(market) });
         chip.addEventListener('click', () => {
           const was = this.broker;
           this.broker = this.broker === b ? '' : b;
@@ -2655,6 +2414,8 @@ class AddAccountModal extends ThemedModal {
       c.setPlaceholder(groups.length ? groups.map((g) => g.name).join(', ') : 'Combines').setValue(this.group).onChange((v) => { this.group = v; });
     });
     new Setting(view).setName('Starting balance ($)').setDesc(got ? 'Filled in from the challenge.' : 'Optional: used for the account balance.').addText((c) => c.setPlaceholder('50000').setValue(this.start).onChange((v) => { this.start = v; }));
+    if (firm && got && boughtMatters(got.rules)) boughtField(new Setting(view), got.rules, this.bought, (v) => { this.bought = isDay(v) ? v : ''; });
+    if (firm && got) disagreeLines(view, got.rules);
     if (firm || this.firmName === '__custom') new Setting(view).setName('Evaluation price ($)').setDesc('Optional: what you paid for it. It counts in the challenge tracker, where activation fees and resets can be added later.')
       .addText((c) => c.setPlaceholder('150').setValue(this.price).onChange((v) => { this.price = v; }));
     new Setting(view).addButton((b) => b.setButtonText('Add account').setCta().onClick(() => this.save()));
@@ -2670,11 +2431,20 @@ class AddAccountModal extends ThemedModal {
       notify('Account names cannot contain commas or colons.');
       return;
     }
+    if ((this.plugin.settings.accountInfo || {})[name]) {
+      notify('An account with that name already exists.');
+      return;
+    }
     const start = Number(String(this.start).replace(/[$,\s]/g, ''));
     const info = {};
     if (String(this.start).trim() !== '' && Number.isFinite(start)) info.start = start;
     const got = this.picked();
-    if (got && this.firmName && this.firmName !== '__custom') { info.rules = got.rules; info.kind = stageKind(got.challenge.steps[got.step].stage); }
+    if (got && this.firmName && this.firmName !== '__custom') {
+      const bought = boughtMatters(got.rules) ? this.bought : '';
+      info.rules = rulesAsBought(got.rules, bought);
+      info.kind = stageKind(got.challenge.steps[got.step].stage);
+      if (bought) info.bought = bought;
+    }
     if (this.demo) info.kind = 'demo';
     if (!this.firmName && this.broker) info.broker = this.broker;
     if (Object.keys(info).length) this.plugin.settings.accountInfo[name] = info;
@@ -2704,7 +2474,7 @@ class BalancesModal extends ThemedModal {
     const { contentEl } = this;
     contentEl.empty();
     this.modalEl.addClass('tvj-balances-modal');
-    const title = accentTitle(contentEl, 'h2', 'Balance and status', undefined, 'last');
+    accentTitle(contentEl, 'h2', 'Balance and status', undefined, 'last');
     const info = this.plugin.settings.accountInfo;
     const trades = this.plugin.getTrades().map((x) => x.trade);
     const accounts = this.plugin.allAccounts(trades).filter((a) => a !== NO_ACCOUNT);
@@ -2743,9 +2513,9 @@ class BalancesModal extends ThemedModal {
         card.toggleClass('is-blown', st.blown);
         card.toggleClass('is-passed', !st.blown && !!st.passed);
         const reason = ch && ch.reason ? ch.reason : 'hit the max loss';
-        sub.setText(st.blown ? (st.auto ? `Breached on ${st.blownOn} — ${reason}` : `Marked breached on ${st.blownOn}`) : st.passed ? `Passed on ${st.passed}` : st.room === null ? 'Active' : `Active · ${money(Math.round(st.room))} left before the max loss`);
-        sub.className = `tvj-bal-sub ${st.blown ? 'tvj-neg' : 'tvj-muted'}`;
-        const bal = ch ? { balance: ch.balance, net: ch.net } : accountBalance(a, trades, info, this.plugin.settings.payouts);
+        sub.setText(st.blown ? (st.auto ? `Breached on ${st.blownOn} — ${reason}` : `Marked breached on ${st.blownOn}`) : st.passed ? (st.passedWarning ? `Passed on ${st.passed} · ${passedBreachWarning(st)}` : `Passed on ${st.passed}`) : st.room === null ? 'Active' : `Active · ${money(Math.round(st.room))} left before the max loss`);
+        sub.className = `tvj-bal-sub ${st.blown ? 'tvj-neg' : st.passedWarning ? 'tvj-warn' : 'tvj-muted'}`;
+        const bal = accountFigures(a, trades, info, this.plugin.settings.payouts, ch);
         balEl.setText(bal ? money(Math.round(bal.balance)) : '—');
         netEl.setText(bal ? `${bal.net > 0 ? '+' : ''}${money(Math.round(bal.net))}` : tx('No start set'));
         netEl.className = `tvj-bal-net ${bal ? (bal.net < 0 ? 'tvj-neg' : 'tvj-pos') : 'tvj-muted'}`;
@@ -2770,14 +2540,14 @@ class BalancesModal extends ThemedModal {
         await put(a, 'kind', kind);
         seg.vkSet(kind);
         describe();
-      }, { aria: tx('Account type'), classic: 'tvj-bal-kind', cls: 'vk-bal-kind' });
+      }, { aria: tx('Account type'), cls: 'vk-bal-kind' });
       // the key shows the hand-set mark only; an account breached by its rules says so in the line under its name
       const breachOn = !!(info[a] && info[a].blown);
-      const breach = isLiquid() ? vkToggle(keys, tx('Breached'), breachOn, null, { tone: 'bad', cls: 'vk-bal-breach' }) : keys.createEl('button', { cls: `tvj-chip tvj-bal-breach${breachOn ? ' is-on' : ''}`, text: tx('Breached'), attr: { 'aria-pressed': String(breachOn) } });
+      const breach = vkToggle(keys, tx('Breached'), breachOn, null, { tone: 'bad', cls: 'vk-bal-breach' });
       breach.addEventListener('click', async () => {
         const on = !(info[a] && info[a].blown);
         await put(a, 'blown', on ? isoDay(new Date()) : null);
-        if (isLiquid()) vkToggleSet(breach, on); else { breach.toggleClass('is-on', on); breach.setAttribute('aria-pressed', String(on)); }
+        vkToggleSet(breach, on);
         describe();
       });
       const end = keys.createDiv({ cls: 'tvj-bal-end' });
@@ -2804,9 +2574,11 @@ class ChallengeRulesModal extends ThemedModal {
     this.account = account;
     this.onDone = onDone;
     const info = plugin.settings.accountInfo[account] || {};
-    this.rules = info.rules ? { ...info.rules } : { drawdown: 'static', dailyHard: false };
+    this.rules = info.rules ? cloneData(info.rules) : { drawdown: 'static', dailyHard: false };
     this.start = info.start !== undefined ? String(info.start) : '';
     this.kind = accountKind(account, plugin.settings.accountInfo);
+    this.bought = info.bought || '';
+    this.opened = { rules: cloneData(info.rules), start: this.start, kind: this.kind, bought: this.bought }; // what was there before anything was typed
     this.firmName = this.rules.firm || '';
   }
   async onOpen() {
@@ -2818,7 +2590,7 @@ class ChallengeRulesModal extends ThemedModal {
     const found = catalogChallenge(this.catalog(), challengeId);
     if (!found) return;
     const index = Math.max(0, Math.min(found.challenge.steps.length - 1, Number(step) || 0));
-    this.rules = rulesFromStep(found.firm, found.challenge, index);
+    this.rules = rulesAsBought(rulesFromStep(found.firm, found.challenge, index), this.bought);
     this.start = String(found.challenge.steps[index].start);
     this.kind = stageKind(found.challenge.steps[index].stage);
     this.firmName = firmName;
@@ -2830,7 +2602,13 @@ class ChallengeRulesModal extends ThemedModal {
     const catalog = this.catalog();
     const r = this.rules;
     const num = (v) => (String(v).trim() === '' ? null : Number(String(v).replace(/[$,%\s]/g, '')));
-    contentEl.createEl('p', { cls: 'tvj-muted', text: "Rules change; check them against your firm's dashboard." });
+    const intro = contentEl.createEl('p', { cls: 'tvj-muted', text: "Rules change; check them against your firm's dashboard." });
+    const read = (catalog.firms.find((f) => f.name === this.firmName) || {}).verified;
+    if (read) {
+      const at = new Date(`${read}T12:00:00Z`), LOCALE = LANG === 'vi' ? 'vi-VN' : 'en-GB';
+      const day = at.toLocaleDateString(LOCALE, { day: '2-digit', month: LANG === 'vi' ? '2-digit' : 'short', year: 'numeric', timeZone: 'UTC' });
+      intro.createSpan({ cls: 'tvj-rules-read', text: LANG === 'vi' ? ` Đọc ngày ${day}.` : ` Read on ${day}.` });
+    }
 
     formSetting(contentEl).setName('Firm').addDropdown((d) => {
       d.addOption('', tx('Custom'));
@@ -2856,7 +2634,13 @@ class ChallengeRulesModal extends ThemedModal {
             found.challenge.steps.forEach((s, i) => d.addOption(String(i), `${i + 1}. ${s.name} · ${tx(STAGE_LABELS[s.stage] || s.stage)}`));
             d.setValue(String(r.step || 0)).onChange((v) => { this.pick(firm.name, r.challengeId, Number(v)); this.render(); });
           });
-        if (found.challenge.notes) contentEl.createEl('p', { cls: 'tvj-muted tvj-challenge-notes', text: found.challenge.notes });
+        if (found.challenge.notes) contentEl.createEl('p', { cls: 'tvj-muted tvj-challenge-notes', text: tx(found.challenge.notes) });
+        disagreeLines(contentEl, r);
+        if (boughtMatters(r)) {
+          boughtField(formSetting(contentEl), r, this.bought, (v) => { const day = isDay(v) ? v : ''; if (day !== this.bought) { this.bought = day; this.render(); } });
+          const older = rulesAsBought(r, this.bought);
+          if (!sameValue(older, r)) formSetting(contentEl).setName('This account is older than the current rules').setDesc('It keeps the rules it was sold with.').addButton((b) => b.setButtonText('Use the older rules').onClick(() => { this.rules = older; this.render(); }));
+        }
       }
     } else {
       formSetting(contentEl).setName('Firm name').addText((c) => c.setPlaceholder('Apex Trader Funding').setValue(r.firm || '').onChange((v) => { r.firm = v; }));
@@ -2919,14 +2703,18 @@ class ChallengeRulesModal extends ThemedModal {
     const settings = this.plugin.settings;
     const info = { ...(settings.accountInfo[this.account] || {}) };
     const start = Number(String(this.start).replace(/[$,\s]/g, ''));
-    if (String(this.start).trim() !== '' && Number.isFinite(start)) info.start = start;
-    info.kind = this.kind;
+    const was = this.opened || {};
+    if (this.start !== was.start && String(this.start).trim() !== '' && Number.isFinite(start)) info.start = start;
+    if (this.kind !== was.kind || !info.kind) info.kind = this.kind;
+    if (this.bought !== was.bought) { if (this.bought) info.bought = this.bought; else delete info.bought; }
     if (withRules) {
-      info.rules = { ...this.rules };
+      info.rules = cloneData(mergeData(was.rules, cloneData(this.rules), info.rules || was.rules));
       delete info.maxLoss; // the challenge carries the max loss now
     }
     settings.accountInfo[this.account] = info;
     await this.plugin.saveData(settings);
+    const stAfter = accountStatus(this.account, this.plugin.getTrades().map((x) => x.trade), settings.accountInfo);
+    if (stAfter.passedWarning) new Notice(`⚠ ${this.account}: ${passedBreachWarning(stAfter)}`, 9000);
     this.plugin.refreshViews();
     this.close();
     if (this.onDone) this.onDone();
@@ -3004,9 +2792,14 @@ class AdvanceStageModal extends ThemedModal {
     formSetting(contentEl).setName('New account name').addText((c) => c.setValue(this.name).onChange((v) => { this.name = v; }));
     const groupRow = formSetting(contentEl).setName('Group for the new account').setDesc(`${this.account} stays where it is.`);
     this.plugin.groupSelect(groupRow.controlEl, this.group, (g) => { this.group = g; this.render(); }, this.newGroup);
+    const ahead = this.nextRules();
+    if (ahead && boughtMatters(ahead)) boughtField(formSetting(contentEl), ahead, this.boughtOn(), (v) => { this.bought = isDay(v) ? v : ''; });
     formSetting(contentEl).setName('Activation fee ($)').setDesc('Optional: what the firm charged to start the next step. It counts in the challenge tracker.').addText((c) => c.setPlaceholder('0').setValue(this.fee).onChange((v) => { this.fee = v; }));
     formSetting(contentEl).addButton((b) => b.setButtonText('Advance').setCta().onClick(() => this.advance()));
   }
+  /** The next step's rules as the list has them, or null at the last one. */
+  nextRules() { return this.nextIndex !== null ? rulesFromStep(this.found.firm, this.found.challenge, this.nextIndex) : null; }
+  boughtOn() { return this.bought === undefined ? (this.plugin.settings.accountInfo[this.account] || {}).bought || '' : this.bought; }
   async advance() {
     const name = this.name.trim();
     const settings = this.plugin.settings;
@@ -3015,7 +2808,9 @@ class AdvanceStageModal extends ThemedModal {
     settings.accountInfo[this.account] = { ...(settings.accountInfo[this.account] || {}), passed: isoDay(new Date()), advancedTo: name };
     if (this.nextIndex !== null) {
       const next = this.found.challenge.steps[this.nextIndex];
-      settings.accountInfo[name] = { start: next.start, kind: stageKind(next.stage), rules: rulesFromStep(this.found.firm, this.found.challenge, this.nextIndex), from: this.account };
+      // a funded account goes by the day its evaluation was bought; without it, by what the journal has from before the firm's date
+      const bought = this.boughtOn(), first = bought ? null : knownSince(this.account, settings.accountInfo, settings.costs, this.plugin.getTrades().map((x) => x.trade));
+      settings.accountInfo[name] = { start: next.start, kind: stageKind(next.stage), rules: rulesAsBought(this.nextRules(), bought || (first ? first.date : '')), from: this.account, ...(bought ? { bought } : {}) };
     } else {
       settings.accountInfo[name] = { start: Number((settings.accountInfo[this.account] || {}).start) || 0, kind: 'funded', from: this.account };
     }
@@ -3068,62 +2863,84 @@ class DeleteAccountModal extends ThemedModal {
   }
 }
 
-/** Payouts taken from accounts: they count toward "Payouts" and come off the account balance. */
+/** A payout you got, with or without an account in the journal (a firm paid you for an account you never tracked here).
+ *  It counts in Payouts and in the challenge tracker; with an account it also comes off that account's balance.
+ *  `preset` with an id edits that payout and offers Delete. */
 class PayoutModal extends ThemedModal {
-  constructor(app, plugin) {
+  constructor(app, plugin, preset, onDone) {
     super(app);
     this.plugin = plugin;
-    this.f = { date: isoDay(new Date()), account: '', amount: '' };
+    this.onDone = onDone;
+    this.editing = !!(preset && preset.id);
+    this.f = { date: isoDay(new Date()), account: '', firm: '', note: '', ...(preset || {}) };
+    this.f.amount = this.f.amount === undefined || this.f.amount === null ? '' : String(this.f.amount);
+    this.opened = { ...this.f };
   }
   onOpen() {
-    this.render();
-  }
-  render() {
     const { contentEl } = this;
     contentEl.empty();
-    accentTitle(contentEl, 'h2', 'Payouts', undefined, 'Payouts');
+    accentTitle(contentEl, 'h2', this.editing ? 'Edit payout' : 'Add a payout', undefined, 'payout');
+    contentEl.createEl('p', { cls: 'tvj-muted', text: 'Money a firm paid you. No account needed: add one only if you want it to come off that account.' });
+    const settings = this.plugin.settings;
     const all = this.plugin.getTrades().map((x) => x.trade);
-    const accounts = this.plugin.allAccounts(all).filter((a) => a !== NO_ACCOUNT && !this.plugin.hiddenInPickers(a, all, this.f.account));
-    if (!this.f.account) this.f.account = accounts[0] || '';
-    formSetting(contentEl).setName('Date').addText((c) => c.setPlaceholder('YYYY-MM-DD').setValue(this.f.date).onChange((v) => { this.f.date = v; }));
-    formSetting(contentEl).setName('Account').addDropdown((d) => {
-      for (const a of accounts) d.addOption(a, a);
-      d.setValue(this.f.account).onChange((v) => { this.f.account = v; });
+    const accounts = [...new Set([...this.plugin.allAccounts(all), ...(settings.accounts || [])])].filter((a) => a && a !== NO_ACCOUNT && !this.plugin.hiddenInPickers(a, all, this.f.account));
+    const firms = [...new Set([...PROP_FIRMS.firms.map((f) => f.name), ...(settings.costs || []).map((c) => c.firm || ''), ...(settings.payouts || []).map((x) => x.firm || '')])].filter(Boolean);
+    const suggest = (input, values) => {
+      const id = `tvj-list-${Math.random().toString(36).slice(2, 8)}`;
+      const list = contentEl.createEl('datalist', { attr: { id } });
+      for (const v of values) list.createEl('option', { attr: { value: v } });
+      input.setAttribute('list', id);
+    };
+    formSetting(contentEl).setName('Amount ($)').addText((c) => {
+      c.setPlaceholder('1500').setValue(this.f.amount).onChange((v) => { this.f.amount = v; });
+      c.inputEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') this.save(); });
+      if (!this.f.amount) window.setTimeout(() => c.inputEl.focus(), 0);
     });
-    formSetting(contentEl).setName('Amount ($)').addText((c) => c.setPlaceholder('1500').setValue(this.f.amount).onChange((v) => { this.f.amount = v; }));
-    formSetting(contentEl).addButton((b) => b.setButtonText('Add payout').setCta().onClick(() => this.add()));
-
-    const list = [...this.plugin.settings.payouts].sort((a, b) => b.date.localeCompare(a.date));
-    if (list.length) accentTitle(contentEl, 'h3', `Recorded payouts · ${money(sum(list.map(payoutReceived)))}`, undefined, 'payouts');
-    for (const x of list) {
-      const row = contentEl.createDiv({ cls: 'tvj-row' });
-      row.createSpan({ text: `${x.date} · ${x.account}` });
-      const right = row.createSpan();
-      right.createSpan({ cls: 'tvj-pos', text: money(payoutReceived(x)) });
-      right.createEl('button', { text: '×', attr: { 'aria-label': 'Delete this payout' } }).addEventListener('click', async () => {
-        this.plugin.settings.payouts = this.plugin.settings.payouts.filter((y) => y.id !== x.id);
-        await this.plugin.saveData(this.plugin.settings);
-        this.render();
-      });
-    }
+    formSetting(contentEl).setName('Date').addText((c) => {
+      c.inputEl.type = 'date';
+      c.setValue(this.f.date).onChange((v) => { this.f.date = v; });
+    });
+    formSetting(contentEl).setName('Firm').setDesc('Optional. Groups it in the challenge tracker.').addText((c) => {
+      c.setPlaceholder('Topstep').setValue(this.f.firm).onChange((v) => { this.f.firm = v; });
+      suggest(c.inputEl, firms);
+    });
+    formSetting(contentEl).setName('Account').setDesc('Optional. One of your accounts, or any name.').addText((c) => {
+      c.setPlaceholder('50K Combine #1').setValue(this.f.account).onChange((v) => { this.f.account = v; });
+      suggest(c.inputEl, accounts);
+    });
+    formSetting(contentEl).setName('Note').addText((c) => c.setValue(this.f.note).onChange((v) => { this.f.note = v; }));
+    const buttons = new Setting(contentEl);
+    if (this.editing) buttons.addButton((b) => b.setButtonText('Delete').setWarning().onClick(async () => {
+      this.plugin.settings.payouts = (this.plugin.settings.payouts || []).filter((y) => y.id !== this.f.id);
+      await this.plugin.saveData(this.plugin.settings);
+      this.plugin.refreshViews();
+      this.close();
+      if (this.onDone) this.onDone();
+    }));
+    buttons.addButton((b) => b.setButtonText(this.editing ? 'Save' : 'Add payout').setCta().onClick(() => this.save()));
   }
-  async add() {
-    const amount = Number(String(this.f.amount).replace(/[$,\s]/g, ''));
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(this.f.date.trim()) || !this.f.account || !Number.isFinite(amount) || amount <= 0) {
-      notify('Fill in a date (YYYY-MM-DD), an account and a positive amount.');
+  async save() {
+    const amount = Math.round(Number(String(this.f.amount).replace(/[$,\s]/g, '')) * 100) / 100;
+    const date = String(this.f.date || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(amount) || amount <= 0) {
+      notify('Fill in a date and a positive amount.');
       return;
     }
-    const payout = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, date: this.f.date.trim(), account: this.f.account, amount };
-    this.plugin.settings.payouts = [...this.plugin.settings.payouts, payout];
+    const old = this.editing ? (this.plugin.settings.payouts || []).find((y) => y.id === this.f.id) : null;
+    const kept = (key, value) => (old && this.f[key] === this.opened[key] ? old[key] : value); // not touched here: what stands there now
+    const paid = kept('amount', amount);
+    const payout = { ...(old || {}), id: old ? old.id : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, date: kept('date', date), amount: paid, received: paid, account: kept('account', this.f.account.trim()), firm: kept('firm', this.f.firm.trim()), note: kept('note', this.f.note.trim()) };
+    delete payout.split;
+    const list = this.plugin.settings.payouts || [];
+    this.plugin.settings.payouts = old ? list.map((y) => (y.id === old.id ? payout : y)) : [...list, payout];
     await this.plugin.saveData(this.plugin.settings);
-    this.f.amount = '';
-    notify(`Payout recorded: ${money(amount)}`);
-    this.render();
-    new CertificateModal(this.app, this.plugin, payout).open();
+    this.plugin.refreshViews();
+    notify(this.editing ? 'Payout saved.' : `Payout added: ${money(amount)}`);
+    this.close();
+    if (this.onDone) this.onDone();
   }
   onClose() {
     this.contentEl.empty();
-    this.plugin.refreshViews();
   }
 }
 
@@ -3138,6 +2955,7 @@ class CostModal extends ThemedModal {
     this.editing = !!(preset && preset.id);
     this.f = { date: isoDay(new Date()), account: '', firm: '', kind: 'eval', note: '', ...(preset || {}) };
     this.f.amount = this.f.amount === undefined || this.f.amount === null ? '' : String(this.f.amount);
+    this.opened = { ...this.f };
   }
   onOpen() {
     const { contentEl } = this;
@@ -3195,7 +3013,11 @@ class CostModal extends ThemedModal {
       return;
     }
     const cost = { date, account: this.f.account.trim(), firm: this.f.firm.trim(), kind: COST_KINDS[this.f.kind] ? this.f.kind : 'other', amount, note: this.f.note.trim() };
-    if (this.editing) cost.id = this.f.id;
+    if (this.editing) {
+      const old = (this.plugin.settings.costs || []).find((c) => c.id === this.f.id);
+      if (old) for (const key of Object.keys(cost)) if (this.f[key] === this.opened[key] || (key === 'amount' && this.f.amount === this.opened.amount)) cost[key] = old[key] ?? cost[key]; // not touched here: what stands there now
+      cost.id = this.f.id;
+    }
     await this.plugin.saveCost(cost);
     notify(this.editing ? 'Cost saved.' : `Cost added: ${money(amount)}`);
     this.close();
@@ -3210,13 +3032,16 @@ class CostModal extends ThemedModal {
  *  picture still on its way: Safari refuses a copy that only starts after waiting for something. */
 // Copies and saves are drawn again at this many times the card's own size: 2400 × 1350 for a 1200 × 675 card, sharp
 // wherever it is posted, while the dialog keeps drawing the smaller one it shows.
-const SHARP_SCALE = 2;
+const SHARP_SCALE = 3;
 /** The card drawn afresh at SHARP_SCALE × (w × h): `draw(sheet)` draws it as on screen, the scale already applied. */
 async function sharpCard(draw, w = CARD_W, h = CARD_H, scale = SHARP_SCALE) {
   const sheet = document.createElement('canvas');
   sheet.width = Math.round(w * scale);
   sheet.height = Math.round(h * scale);
-  sheet.getContext('2d').setTransform(scale, 0, 0, scale, 0, 0);
+  const g = sheet.getContext('2d');
+  g.imageSmoothingEnabled = true;
+  g.imageSmoothingQuality = 'high';
+  g.setTransform(scale, 0, 0, scale, 0, 0);
   await draw(sheet);
   return sheet;
 }

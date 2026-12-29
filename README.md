@@ -1,85 +1,121 @@
 # Vision Journal
 
-A quiet, local-first trade journal for Obsidian. Every trade is stored as a standard Markdown note in your vault with structured frontmatter, so your data remains portable and readable even without the plugin.
+A quiet, local-first trading journal inside Obsidian, on computer and phone. Every trade is a Markdown note in your own vault.
 
-## Screenshots
+> **TrueVision keys are paid.** The journal is free: logging, reviews, accounts and statistics need no account or key, run on your device and work offline. The TrueVision options and order flow pages need TrueVision keys, which are a paid service sold separately.
 
-![Dashboard](screenshots/1-dashboard.png)
-![Journal](screenshots/2-journal.png)
-![Analytics](screenshots/3-analytics.png)
-![Calendar](screenshots/4-calendar.png)
-![Study](screenshots/6-study.png)
+![The Vision dashboard with net profit, the running total and recent trades](screenshots/1-dashboard.png)
 
-On a phone:
+All trades and figures in these pictures are made up.
 
-<img src="screenshots/phone-dashboard.png" width="240"> <img src="screenshots/phone-journal.png" width="240"> <img src="screenshots/phone-study.png" width="240">
+## Journal, analytics and calendar
 
-## Press kit
+![The journal, with trades listed by day and their setups and results](screenshots/2-journal.png)
 
-Logos, the intro teaser and the milestone cards are in [`press-kit/`](press-kit). The screenshots are in [`screenshots/`](screenshots).
+![Analytics, showing win rate, average win and loss, and results by setup and weekday](screenshots/3-analytics.png)
 
-![Vision intro](press-kit/elements/vision-intro-teaser.gif)
+![The calendar, with the profit or loss of each day in a month](screenshots/4-calendar.png)
 
-<img src="press-kit/elements/payout-milestone-5k.png" width="200"> <img src="press-kit/elements/first-payout.png" width="200"> <img src="press-kit/elements/first-evaluation-passed.png" width="200"> <img src="press-kit/elements/payout-milestone-10k.png" width="200">
+## TrueVision
+
+Each page asks one question, answers it, and says what would change the answer.
+
+![TrueVision asking "Is money behind the move?" with the answer and what would change it](screenshots/5-truevision.png)
+
+## A trading day
+
+Before the open, while the market is live, and after the close.
+
+![The session panel before the open, during the session and after the close](screenshots/6-session.png)
+
+## Five themes
+
+Vision, monopo, Vision Pro Ultra Max, Cursor and trueLAB.
+
+![The dashboard in the five themes, side by side](screenshots/7-themes.png)
+
+## Share cards
+
+A trade, a day or a month as a picture, drawn in the theme you use.
+
+![Five share cards, one from each theme](screenshots/8-share-cards.png)
+
+## Wrapped
+
+Your month as a story, drawn from your own trades.
+
+![Three pages of a monthly Wrapped](screenshots/9-wrapped.png)
+
+## On a phone
+
+![Vision on four phones, showing the dashboard, calendar, TrueVision and Wrapped](screenshots/phone.png)
 
 ## Features
 
-- **Markdown-native trade log:** Log trades with entry, exit, size, fees, account, session, setups, mistakes, feelings, grade, and plan-adherence notes stored directly in your vault.
-- **CSV & broker imports:** Import executions from Tradovate, TopstepX, NinjaTrader, Rithmic, Sierra Chart, TradingView, cTrader, MetaTrader, IBKR, Bybit, Hyperliquid, Blofin, and more, with timezone conversion.
-- **Dashboard & analytics:** Track net P&L, expectancy, win rate, R-multiples, drawdown, consistency rules, durations, setups, and trading activity calendars.
-- **Prop firm & funded account tracker:** Monitor evaluation phases, trailing drawdowns, daily loss limits, and funded payout rules across futures and CFD accounts.
-- **Shareable trade & period cards:** Export trade, daily, weekly, monthly, and custom range summary cards as PNG images or WebM/GIF animations, or share a structured review package with mentors.
-- **Daily, Weekly & Study reviews:** Structured review prompts, lesson notes, Excalidraw/Markdown links, and a companion Session sidebar panel with checklist and economic calendar.
-- **Themes & languages:** Glass, light/dark, solid, and animated shader backdrops with English and Vietnamese interface translations.
+- **Trades are Markdown notes.** Entry, exit, size, fees, account, setups, mistakes, feelings, grade and notes, readable without the plugin.
+- **Import.** CSV and platform files from Tradovate, TopstepX, NinjaTrader, Rithmic, Sierra Chart, TradingView, cTrader, MetaTrader, IBKR, Bybit, Hyperliquid, Blofin and more, with time-zone conversion.
+- **Dashboard and analytics.** Net profit and loss, expectancy, win rate, R, drawdown, durations, setups and a calendar. You can hide the money.
+- **Accounts and prop firms.** Evaluation phases, trailing drawdown, daily loss limits and payout rules.
+- **Reviews.** Daily and weekly reviews, lessons and a Study tab.
+- **Session panel.** It shows the plan, goal and checklist before the open, the Trade Gate while the market is live, and the day review after the close. The Trade Gate asks your own yes or no questions.
+- **TrueVision.** News, volatility, net drift, levels, exposure, hedging, order flow and footprint, each answering a question. News needs no key; the others need your own TrueVision keys, which are a paid service. It is not financial advice.
+- **Share cards, certificates and milestones** in the design of your theme, with Night or Day.
+- **Wrapped.** A monthly story of your own trading.
+- **Five themes.** Vision, monopo, Vision Pro Ultra Max, Cursor and trueLAB, each light or dark, with optional backgrounds.
+- **English and Vietnamese.**
+
+The matching Obsidian theme, for notes and the rest of the window, is [Vision by daniel](https://github.com/danieomai/vision-theme).
 
 ## Installation
 
 ### From Obsidian Community Plugins
+
 1. Open **Settings → Community plugins → Browse**.
-2. Search for **Vision** and click **Install**, then **Enable**.
+2. Search for **Vision Journal**, then **Install** and **Enable**.
 
-### Manual installation
-1. Download `main.js`, `manifest.json`, and `styles.css` from the latest [GitHub release](https://github.com/DanSoDumb/vision-obsidian/releases/latest).
-2. Create `.obsidian/plugins/vision-journal/` inside your vault and copy those three files into it.
-3. Reload Obsidian and enable **Vision** under **Settings → Community plugins**.
+### By hand
 
-## Network Usage & External Services Disclosure
+1. Download `main.js`, `manifest.json` and `styles.css` from the latest [GitHub release](https://github.com/danieomai/vision-obsidian/releases/latest).
+2. Create the folder `plugins/vision-journal/` inside your vault's configuration folder (usually `.obsidian`) and copy the three files into it.
+3. Reload Obsidian and enable **Vision Journal** under **Settings → Community plugins**.
 
-Vision keeps all trade notes, reviews, accounts, and plugin settings offline inside your vault by default. Network requests are only sent when you actively open or use optional online features:
+Needs Obsidian 1.6.6 or newer. Backgrounds are a separate download: get `vision-backgrounds.zip` from the [backgrounds release](https://github.com/danieomai/vision-obsidian/releases/tag/backgrounds) and put the "Vision Backgrounds" folder at the top of your vault.
 
-- **Market price charts (trade detail & trade cards):**
-  - **Yahoo Finance** (`https://query1.finance.yahoo.com`) is queried on demand when you open the **Chart** tab for a trade to display historical OHLCV bars.
-  - **Databento** (`https://hist.databento.com`) is queried only if you configure your own Databento API key in **Settings** and request 1-second futures bars.
-- **TradingView sync (optional):**
-  - If you configure TradingView credentials/API settings, Vision communicates with your configured endpoint (`https://tv.api.tradingview.com` or your saved endpoint) using your API key.
-- **Economic calendar (optional):**
-  - **ForexFactory** (`https://nfs.faireconomy.media/ff_calendar_thisweek.json`) is fetched at most once per day when the calendar view/sidebar widget is used.
-- **TrueVision › News (when News opens, then every 15 minutes while it is on screen; TrueVision opens on News when no key is set):**
-  - The Forex Factory calendar above, and public headline feeds from **Bloomberg** (`https://feeds.bloomberg.com`), **CNBC** (`https://www.cnbc.com`), **MarketWatch** (`https://feeds.content.dowjones.io`), **BBC** (`https://feeds.bbci.co.uk`), the **Federal Reserve** (`https://www.federalreserve.gov`) and **Reuters**, **Bloomberg** and other headlines through **Google News** (`https://news.google.com`). Nothing from your journal is sent.
-- **TrueVision (optional):**
-  - If you enter a TrueVision server and key in **Settings**, the TrueVision screen and the day's plan request market data from that server, sending your key.
-  - If you enter a TrueVision Orderflow API key in **Settings**, the **Plan** and **Order flow** pages, the options **Brief** and the **Flow** tab of NQ and ES trades request market data from `https://trtrade1.xyz`, sending that key. Plan and Order flow refresh about once a minute while they are on screen, and reads the VIX from Yahoo Finance.
-- **Media, cover art & lyrics in Study / Music / Backgrounds (optional):**
-  - **YouTube** (`https://www.youtube.com/oembed`, `https://i.ytimg.com`), **SoundCloud** (`https://soundcloud.com/oembed`), and **TikTok** (`https://www.tiktok.com/oembed`) public oEmbed/thumbnail endpoints when you paste a video or track link.
-  - **Radio Browser** (`https://de1.api.radio-browser.info`) when browsing study radio stations.
-  - **LRCLIB** (`https://lrclib.net`) when loading synced lyrics for a track.
+## Network Usage and external services
 
-## Desktop-Only External Files & Tools (Optional)
+Trade logging, reviews, accounts and statistics work without any account or key. TrueVision's options and order flow pages need your own TrueVision keys, which are a paid service.
 
-On desktop systems, Vision supports optional integrations that are completely disabled on mobile:
+Your trade notes, reviews, accounts and settings stay in your vault. These are the requests the plugin makes, and when:
 
-- **External export folder:** You can optionally pick a folder outside your vault (`gifFolder`) to save exported trade cards and videos.
-- **Local media tools (`yt-dlp` / `ffmpeg`):** If installed and enabled in Settings on desktop, Vision invokes these user-configured executables (without shell invocation) to download video-link backgrounds or render/crop trade-card MP4 clips.
-- **macOS window chrome:** When edge-hiding mode is toggled on macOS desktop, Vision adjusts Obsidian's native window traffic-light button visibility via Electron.
+- **Economic calendar.** From **Forex Factory**, `https://nfs.faireconomy.media`. Once a day, shortly after Obsidian opens. If today's copy is missing, the Session panel, a calendar card or TrueVision's News page asks for it again. TrueVision's Brief and Plan read the saved copy.
+- **TrueVision News, no key.** While the News page is open, and at most every 15 minutes, it reads public headline feeds from **Bloomberg** `https://feeds.bloomberg.com`, **CNBC** `https://www.cnbc.com`, **MarketWatch** `https://feeds.content.dowjones.io`, **BBC** `https://feeds.bbci.co.uk`, the **Federal Reserve** `https://www.federalreserve.gov` and **Google News** `https://news.google.com`. Nothing from your journal is sent.
+- **TrueVision options, optional.** If you enter a TrueVision server and key, the option pages and the day's plan request market data from that server and send it your key.
+- **TrueVision order flow, optional.** If you enter a TrueVision Orderflow key, the Brief, Plan, Order flow and Footprint pages and the **Flow** tab of NQ, MNQ, ES and MES trades request data from `https://trtrade1.xyz` and send it that key. Plan and Order flow refresh about once a minute while they are on screen and the market is trading.
+- **Yahoo Finance**, `https://query1.finance.yahoo.com`. Price bars when you open a trade's **Chart** tab or a share card that draws the price line, the future's price for TrueVision's levels, and the VIX beside the order flow.
+- **Databento**, `https://hist.databento.com`. Only if you add your own key, for 1-second futures bars.
+- **Exchange rates**, `https://open.er-api.com`. When you choose a display currency other than US dollars. It needs no key and sends nothing about you.
+- **Pictures you paste as a link.** The plugin downloads the image at that address, including TradingView snapshots from `https://s3.tradingview.com`.
+- **Video, music and lyrics.** Only when you add a link or play something. **YouTube** `https://www.youtube.com` and `https://i.ytimg.com`, **SoundCloud** `https://soundcloud.com` and `https://w.soundcloud.com`, **TikTok** `https://www.tiktok.com`, **Instagram** share links on desktop, **Radio Browser** `https://de1.api.radio-browser.info` and the station you play (each station streams from its own server), and **LRCLIB** `https://lrclib.net` for lyrics.
 
-## Typography & Third-Party Licenses
+## Optional desktop files and tools
 
-Vision embeds three open-source variable typefaces licensed under the **SIL Open Font License 1.1**:
-- **Inter** (`InterVariable.woff`)
-- **Inter Tight** (`InterTight.ttf`)
-- **Geist Mono** (`GeistMono-Variable.woff2`)
+These are off on phones.
 
-Full license texts are stored in `plugin/fonts/*-OFL.txt`.
+- **Export folder.** You can choose a folder outside your vault for saved cards and videos.
+- **`yt-dlp` and `ffmpeg`.** If they are installed and switched on in Settings, Vision runs them without a shell to download a video link or render a card clip.
+- **macOS window buttons.** With edge hiding on, Vision changes the visibility of Obsidian's window buttons.
+
+## Typefaces and licences
+
+The fonts are inside the plugin. Nothing is loaded from a font service.
+
+**Inter**, **Inter Tight**, **Geist Mono**, **Onest**, **JetBrains Mono**, **Instrument Serif** and **Cormorant Garamond**, all under the SIL Open Font License 1.1. The licence texts are in [`plugin/fonts/`](plugin/fonts).
+
+## Third-party code
+
+The Fluted Glass background shader is adapted from [Paper Shaders](https://shaders.paper.design/fluted-glass), used under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+
+Prop firm and trading platform names and logos belong to their owners. Vision Journal is not affiliated with them.
 
 ## License
 

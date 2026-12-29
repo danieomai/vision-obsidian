@@ -1,7 +1,7 @@
 // ---------- Vision cards: one drawing kit for every card Vision shares ----------
 // Sizes, the two skins (Glass and Light report), the header and footer, text that shrinks to fit, and the fonts
 // awaited before drawing. A card draws only its own middle. Cards keep their own scheme: they never read Obsidian's
-// light or dark mode. Vision only (the Classic card family keeps its own designs).
+// light or dark mode.
 
 const VC_SIZES = { tall: [1080, 1350, '4:5'], square: [1080, 1080, 'Square'], wide: [1200, 675, '16:9'] };
 const VC_SKINS = {
@@ -11,6 +11,19 @@ const VC_SKINS = {
 const VC_SANS = "'TJ Inter Tight', 'TJ Inter', system-ui, sans-serif";
 const VC_MONO = "'TJ Geist Mono', 'Geist Mono', ui-monospace, monospace";
 const VC_ACCENT = VC_SANS; // the accent word is Inter Tight too (three faces only)
+
+/** What another theme gives a card: its face and its two grounds. Each of these themes draws its own share cards (22i);
+ *  `plain` (trueLAB) also writes the other designs' labels as sentences. Base Vision has none: the plain layout is its own. */
+const VC_DRESS = {
+  liquidMonopo: { face: "'TJ Onest', 'TJ Inter', sans-serif",
+    glass: { bg: '#010101', ink: '#f7f7f5', muted: 'rgba(247,247,245,0.62)', line: 'rgba(255,255,255,0.2)' }, light: { bg: '#f8f8f6', ink: '#0a0a0c', muted: 'rgba(10,10,12,0.6)', line: 'rgba(10,10,12,0.14)' } },
+  liquidApplePro: { face: "-apple-system, BlinkMacSystemFont, 'TJ Inter Tight', system-ui, sans-serif",
+    glass: { bg: '#000000', pane: '#1d1d1f', ink: '#f5f5f7', muted: '#98989d', line: '#333336' }, light: { bg: '#f5f5f7', pane: '#ffffff', ink: '#1d1d1f', muted: '#515154', line: 'rgba(29,29,31,0.12)' } },
+  liquidCursor: { face: "'TJ Onest', 'TJ Inter', system-ui, sans-serif",
+    glass: { bg: '#141412', pane: '#181815', bar: '#24241f', ink: '#f2f0e8', muted: 'rgba(242,240,232,0.62)', line: 'rgba(235,233,225,0.14)', code: '#ff7a45' }, light: { bg: '#ebeae5', pane: '#f7f7f4', bar: '#eeede9', ink: '#26251e', muted: 'rgba(38,37,30,0.62)', line: 'rgba(38,37,30,0.14)', code: '#c23d00' } },
+  liquidTrueLab: { face: VC_SANS, plain: true,
+    glass: { bg: '#0d0d0d', ink: '#f1f2f3', muted: '#a3a6ab', line: 'rgba(241,242,243,0.16)' }, light: { bg: '#fcfcfc', ink: '#0d0d0d', muted: '#5c6066', line: 'rgba(13,13,13,0.14)' } },
+};
 
 /** A card's settings, with defaults (Settings: visionCard). Size and Name are shared by every card; each card keeps
  *  its own skin (the trade card's is `skin`, the others' `skin_<card>`), and `third` is that card's older design. */
@@ -22,12 +35,18 @@ function vcLook(settings, card = 'trade', third = 'chart') {
 }
 /** What a card shows (Settings: visionCard.show): the price line's entry and exit dots, its stop and target lines, and
  *  which facts sit under the result. Everything is on until you turn it off. */
-const VC_SHOW = { usd: true, marks: true, sl: true, tp: true, prices: true, size: true, r: true, held: true, setup: true, rules: true };
+const VC_SHOW = { date: true, time: true, usd: true, marks: true, sl: true, tp: true, prices: true, size: true, r: true, held: true, setup: true, rules: true, account: true }; // account: the certificate's
 function vcShown(settings) {
   const s = (settings && settings.visionCard && settings.visionCard.show) || {};
   const out = {};
   for (const k of Object.keys(VC_SHOW)) out[k] = typeof s[k] === 'boolean' ? s[k] : VC_SHOW[k];
   return out;
+}
+/** The finish, and whether money is left off, for the dialog and the quick copy alike: with "$" off, a trade that has
+ *  an R shows that instead. */
+function vcCardChoices(settings, t) {
+  const finish = (settings.visionCard || {}).finish;
+  return { finish: finish === 'monopo' || finish === 'studio' ? finish : 'native', hideMoney: !!settings.hideMoney || (!!t && !vcShown(settings).usd && rMultiple(t) !== null) };
 }
 /** The stop and target lines a trade card can draw: [{ price, label }], only the ones that are on and known. */
 function vcLevels(t, show) {
@@ -44,9 +63,11 @@ function vcPriceSpan(prices, levels) {
   const pad = (hi - lo || Math.abs(hi) * 0.001 || 1) * 0.07;
   return { lo: lo - pad, hi: hi + pad };
 }
+/** The size of a tag on a chart (ENTRY, SL …): a step under the labels, never under the card's floor. */
+const vcTagSize = (micro, floor = 0) => Math.max(floor || 9, Math.round(micro * 0.85));
 /** The room an entry or exit dot and its ENTRY / EXIT tag take, so a level label can keep clear of them. */
-function vcMarkRoom(x, y, dot, micro) {
-  const ls = Math.max(9, Math.round(micro * 0.85));
+function vcMarkRoom(x, y, dot, micro, floor = 0) {
+  const ls = vcTagSize(micro, floor);
   return { x0: x - Math.max(dot * 1.4, ls * 2.4), x1: x + Math.max(dot * 1.4, ls * 2.4), y0: y - dot - ls - 8, y1: y + dot + ls + 8 };
 }
 /** Entry and exit dot centres, pushed apart along x (about their midpoint) when they would touch: a quick scalp or a
@@ -65,8 +86,8 @@ function vcLevelLines(ctx, box, levels, Y, pal, micro, avoid = [], path = []) {
   ctx.setLineDash([Math.max(3, box.h / 90), Math.max(6, box.h / 45)]);
   ctx.lineWidth = Math.max(1, box.h / 400);
   ctx.strokeStyle = pal.muted;
-  const ls = Math.max(9, Math.round(micro * 0.85));
-  ctx.font = `500 ${ls}px ${VC_MONO}`;
+  const ls = vcTagSize(micro, vcFloorOf(ctx));
+  ctx.font = `500 ${ls}px ${vcPlain() ? VC_SANS : VC_MONO}`;
   const hits = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
   // `path`: the price line's screen points; a label never sits where the line runs through it
   const crossed = (r) => path.some((p, i) => {
@@ -94,6 +115,7 @@ function vcLevelLines(ctx, box, levels, Y, pal, micro, avoid = [], path = []) {
     vcLabel(ctx, l.label, pick.at === 'right' ? box.x + box.w : box.x, pick.by, ls, pal.muted, pick.at === 'right' ? 'right' : 'left');
   }
   ctx.restore();
+  return placed; // where the labels went, for the dots' tags to keep clear of
 }
 
 function vcDim(settings) {
@@ -136,35 +158,53 @@ function vcVideoClipRange(duration, crop) {
 }
 
 /** The skin's colours, with the win, loss and break-even colours from Style → Money when set. */
-function vcPalette(skin, settings) {
-  const base = VC_SKINS[skin] || VC_SKINS.glass;
-  const hex = (v) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v : null);
-  const s = settings || {};
-  return { ...base, up: hex(s.winColour) || base.up, down: hex(s.lossColour) || base.down, even: hex(s.evenColour) || base.even };
-}
-
-/** win, loss or even: a result inside the break-even range (Style → Money) counts as break-even. */
-function vcOutcome(pnl) {
-  const be = MONEY_FX.breakEven > 0 ? MONEY_FX.breakEven : 0;
-  if (!(Math.abs(pnl) > be) || pnl === 0) return 'even';
-  return pnl > 0 ? 'win' : 'loss';
+function vcPalette(skin, settings, o) {
+  const theme = o ? brandThemeOf(o) : 'liquidMidnight', dress = VC_DRESS[theme] || null;
+  const base = { ...(VC_SKINS[skin] || VC_SKINS.glass), ...(dress ? { ...dress[skin === 'light' ? 'light' : 'glass'], dress, face: dress.face } : {}) };
+  if (o && (dress || (settings && settings.radiusCustom && settings.radiusCustom !== 'theme'))) base.corner = shapeOf({ theme, radiusCustom: settings && settings.radiusCustom }).art;
+  // win, loss and break-even as the rest of Vision shows them, on the card's own Night or Day side; base Vision has no pair and keeps the card's
+  const money = moneyColours(settings || {}, { theme, mode: skin === 'light' ? 'light' : 'dark' });
+  return { ...base, up: money.up || base.up, down: money.down || base.down, even: money.even || base.even };
 }
 
 /** Waits for Vision's fonts, so no card is drawn in a fallback face. */
 async function vcFonts(plugin) {
-  try { if (plugin && plugin.loadFonts) await plugin.loadFonts(); } catch (e) { /* fallbacks are drawn */ }
-  try { if (document.fonts && document.fonts.ready) await document.fonts.ready; } catch (e) { /* same */ }
+  try { if (plugin && plugin.loadFonts) await plugin.loadFonts(); } catch { /* fallbacks are drawn */ }
+  try { if (document.fonts && document.fonts.ready) await document.fonts.ready; } catch { /* same */ }
 }
 
-/** The largest size (≤ max) at which `text` fits `width`. */
-function vcFit(ctx, text, font, max, width, min = 8) {
-  let size = max;
+/** The one floor for small text on a share card: 10.4 px when a card W wide is seen 402 px wide, as on a phone (28 px
+ *  at 1080, 31 px on the 16:9 card). A card marks its canvas with it (ctx.vcFloor), so whatever shrinks to fit stops
+ *  there; what draws with no card round it (Wrapped's labels) keeps its own sizes. */
+const vcFloor = (W) => Math.round((W * 10.4) / 402);
+const vcFloorOf = (ctx) => (Number.isFinite(ctx.vcFloor) ? ctx.vcFloor : 0);
+
+/** The largest size (≤ max) at which `text` fits `width`, never under the card's floor. */
+function vcFit(ctx, text, font, max, width, min = vcFloorOf(ctx) || 8) {
+  const top = Math.max(max, vcFloorOf(ctx));
+  let size = top;
   ctx.font = font(size);
   const w = ctx.measureText(text).width;
-  if (w > width) size = Math.max(min, Math.floor(max * (width / w)));
+  if (w > width) size = Math.max(min, Math.floor(top * (width / w)));
   ctx.font = font(size);
   while (size > min && ctx.measureText(text).width > width) { size -= 1; ctx.font = font(size); }
   return size;
+}
+
+/** `text` in the current font, ended with an ellipsis when it is wider than `width`. */
+function vcClip(ctx, text, width) {
+  const t = String(text);
+  if (ctx.measureText(t).width <= width) return t;
+  const chars = [...t];
+  while (chars.length > 1 && ctx.measureText(`${chars.join('').trimEnd()}…`).width > width) chars.pop();
+  return `${chars.join('').trimEnd()}…`;
+}
+
+/** `text` in the current font on at most `max` lines of `width`, the last one ended with an ellipsis. */
+function vcWrap(ctx, text, width, max = Infinity) {
+  const lines = quoteCardLines(ctx, text, width);
+  if (lines.length > max) lines.splice(max - 1, lines.length, lines.slice(max - 1).join(' '));
+  return lines.map((l) => vcClip(ctx, l, width));
 }
 
 /** Text spaced out (micro-labels), drawn from x to the right or, with align 'right', ending at x. */
@@ -177,16 +217,53 @@ function vcTracked(ctx, text, x, y, track, align = 'left') {
   return total;
 }
 
-/** A micro-label (Geist Mono, upper case, tracked) that shrinks to fit `width` when given. */
+/** The theme's own monospaced face, for the micro-labels. */
+/** trueLAB's cards speak in sentences: one face, no capitals, no spread letters. */
+const vcPlain = () => !!(VC_DRESS[brandThemeOf(null)] || {}).plain;
+const vcSaid = (text) => (vcPlain() ? String(text) : String(text).toUpperCase());
+const vcTrack = () => (vcPlain() ? 0 : 0.14);
+const vcMono = () => (vcPlain() ? VC_SANS : VC_DRESS[brandThemeOf(null)] ? "'TJ JetBrains Mono', 'TJ Geist Mono', ui-monospace, monospace" : VC_MONO);
+/** How wide vcLabel draws `text`. */
+function vcLabelWidth(ctx, text, size) { ctx.font = `500 ${size}px ${vcMono()}`; const t = vcSaid(text); return ctx.measureText(t).width + size * vcTrack() * t.length; }
+/** The least space between a label's letters when room is short (em). */
+const VC_TIGHT = 0;
+/** Whether vcLabel can say all of `text` in `width` at `size`, closing its letters up if it has to. */
+function vcLabelFits(ctx, text, size, width) {
+  ctx.font = `500 ${size}px ${vcMono()}`;
+  const t = vcSaid(text);
+  return ctx.measureText(t).width + size * Math.min(vcTrack(), VC_TIGHT) * Math.max(0, t.length - 1) <= width;
+}
+/** A label on at most `max` lines of `width` (each line is then drawn by vcLabel, which ends a long one). */
+function vcLabelLines(ctx, text, size, width, max = 2) {
+  const lines = [];
+  let line = '';
+  for (const word of String(text).split(/\s+/).filter(Boolean)) {
+    const next = line ? `${line} ${word}` : word;
+    if (line && !vcLabelFits(ctx, next, size, width)) { lines.push(line); line = word; } else line = next;
+  }
+  if (line) lines.push(line);
+  if (lines.length > max) lines.splice(max - 1, lines.length, lines.slice(max - 1).join(' '));
+  return lines;
+}
+
+/** A micro-label (Geist Mono, upper case, tracked) that fits `width` when given: on a card it never goes under the
+ *  floor, it closes its letters up and then ends with an ellipsis; with no floor it shrinks. */
 function vcLabel(ctx, text, x, y, size, colour, align = 'left', width = 0) {
-  const t = String(text).toUpperCase();
-  let s = size;
-  ctx.font = `500 ${s}px ${VC_MONO}`;
-  const span = () => ctx.measureText(t).width + s * 0.14 * Math.max(0, t.length - 1);
-  while (width && s > 9 && span() > width) { s -= 1; ctx.font = `500 ${s}px ${VC_MONO}`; }
+  const floor = vcFloorOf(ctx);
+  let t = vcSaid(text), track = vcTrack();
+  let s = Math.max(size, floor);
+  const mono = vcMono();
+  ctx.font = `500 ${s}px ${mono}`;
+  const span = () => ctx.measureText(t).width + s * track * Math.max(0, t.length - 1);
+  while (width && s > (floor || 9) && span() > width) { s -= 1; ctx.font = `500 ${s}px ${mono}`; }
+  if (floor && width && span() > width) {
+    track = Math.min(track, Math.max(Math.min(track, VC_TIGHT), (width - ctx.measureText(t).width) / (s * Math.max(1, t.length - 1))));
+    const chars = [...t];
+    while (chars.length > 1 && span() > width) { chars.pop(); t = `${chars.join('').trimEnd()}…`; }
+  }
   ctx.fillStyle = colour;
   ctx.textBaseline = 'alphabetic';
-  return vcTracked(ctx, t, x, y, s * 0.14, align);
+  return vcTracked(ctx, t, x, y, s * track, align);
 }
 
 function vcRound(ctx, x, y, w, h, r) {
@@ -217,8 +294,8 @@ function vcPictureAt(picture, r, W, H) {
  *  (a moving background painted by the video itself) leaves only the tint. */
 function vcGlass(ctx, W, H, light, through) {
   const short = Math.min(W, H);
-  const m = Math.round(short * 0.035);
-  const pane = () => { ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(m, m, W - m * 2, H - m * 2, m * 1.2); else ctx.rect(m, m, W - m * 2, H - m * 2); };
+  const m = Math.round(short * 0.035), round = (shapeNow().out * short) / 1050;
+  const pane = () => { ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(m, m, W - m * 2, H - m * 2, round); else ctx.rect(m, m, W - m * 2, H - m * 2); };
   ctx.save();
   pane();
   ctx.clip();
@@ -284,20 +361,20 @@ function vcFrame(ctx, W, H, pal, skin, opts = {}) {
       ctx.fillRect(0, 0, W, H);
     }
   }
+  if (opts.groundOnly) { ctx.restore(); return null; } // a theme card draws the rest itself (22i)
   if (opts.glass) vcGlass(ctx, W, H, skin === 'light', through);
-  const micro = Math.max(11, Math.round(u * 2.2));
+  const floor = vcFloor(W);
+  ctx.vcFloor = floor;
+  const micro = Math.max(floor, Math.round(u * 2.2));
   const headY = pad + micro;
-  ctx.font = `700 ${Math.round(micro * 1.2)}px ${VC_SANS}`;
-  ctx.fillStyle = pal.ink;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
-  ctx.fillText('VISION', pad, headY);
-  const markW = ctx.measureText('VISION').width;
+  const markW = drawBrand(ctx, pad, headY, Math.round(micro * 1.2), pal.ink);
   if (right) vcLabel(ctx, right, W - pad, headY, micro, pal.muted, 'right', W - pad * 2 - markW - micro * 2);
   ctx.fillStyle = pal.line;
   ctx.fillRect(pad, headY + micro * 1.1, W - pad * 2, 1);
   ctx.restore();
-  const top = headY + micro * 1.1 + u * 5;
+  const top = headY + micro * 1.1 + u * (W / H > 1.4 ? 3 : 5); // a short card gives the room to what is under the line
   return { x: pad, y: top, w: W - pad * 2, h: H - pad - top, u, micro };
 }
 
@@ -306,8 +383,29 @@ function vcAlpha(hex, a) {
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
 }
 
-/** Draws a dot and its quiet ENTRY / EXIT micro-label clamped inside `box`. */
-function vcMarkDot(ctx, box, x, y, dot, pal, tone, filled, tag, below, micro) {
+/** The first of `spots` ([x, baseline]) where a label `tw` wide and `ls` tall sits inside the box with the line
+ *  (`path`, points) outside it; when none is free, the one the line crosses least. */
+function vcClearSpot(box, path, x, y, dot, tw, ls, spots, taken = []) {
+  let best = spots[0], least = Infinity;
+  for (const [lx, ly] of spots) {
+    if (lx < box.x - 1 || lx + tw > box.x + box.w + 1 || ly - ls < box.y - ls * 1.6 || ly > box.y + box.h + ls * 1.6) continue;
+    const l = lx - 3, r = lx + tw + 3, t = ly - ls - 1, b = ly + 4;
+    // another label or dot (`taken`) there is worse than any stretch of line
+    let hits = taken.some((a) => l < a.x1 && r > a.x0 && t < a.y1 && b > a.y0) ? 1e6 : 0;
+    for (let i = 1; i < path.length; i++) {
+      const p = path[i - 1], q = path[i];
+      if (Math.max(p.x, q.x) < l || Math.min(p.x, q.x) > r) continue;
+      const n = Math.max(2, Math.ceil(Math.hypot(q.x - p.x, q.y - p.y) / 3));
+      for (let k = 0; k <= n; k++) { const px = p.x + (q.x - p.x) * k / n, py = p.y + (q.y - p.y) * k / n; if (px > l && px < r && py > t && py < b) hits++; }
+    }
+    if (hits < least) { least = hits; best = [lx, ly]; }
+    if (!hits) break;
+  }
+  return best;
+}
+
+/** Draws a dot and its quiet ENTRY / EXIT micro-label clamped inside `box`, clear of the rects in `taken`. */
+function vcMarkDot(ctx, box, x, y, dot, pal, tone, filled, tag, below, micro, path = null, taken = []) {
   ctx.beginPath();
   ctx.arc(x, y, dot, 0, Math.PI * 2);
   ctx.fillStyle = filled ? tone : pal.bg;
@@ -316,15 +414,21 @@ function vcMarkDot(ctx, box, x, y, dot, pal, tone, filled, tag, below, micro) {
   ctx.strokeStyle = tone;
   ctx.stroke();
   if (!tag) return;
-  const ls = Math.max(9, Math.round(micro * 0.85));
-  ctx.font = `500 ${ls}px ${VC_MONO}`;
-  const up = tag.toUpperCase();
-  const track = ls * 0.12;
+  const ls = vcTagSize(micro, vcFloorOf(ctx));
+  ctx.font = `500 ${ls}px ${vcPlain() ? VC_SANS : VC_MONO}`;
+  const plain = vcPlain(), up = plain ? tlCase(tag) : tag.toUpperCase();
+  const track = plain ? 0 : ls * 0.12;
   const tw = [...up].reduce((w, c) => w + ctx.measureText(c).width, 0) + track * Math.max(0, up.length - 1);
-  const lx = Math.max(box.x, Math.min(box.x + box.w - tw, x - tw / 2));
-  const ly = below
+  let lx = Math.max(box.x, Math.min(box.x + box.w - tw, x - tw / 2));
+  let ly = below
     ? (y + dot + ls + 4 <= box.y + box.h ? y + dot + ls + 4 : Math.max(box.y + ls, y - dot - 6))
     : (y - dot - 6 >= box.y + ls ? y - dot - 6 : Math.min(box.y + box.h, y + dot + ls + 4));
+  // the line may run through that spot: take the first side of the dot it leaves clear
+  if ((path && path.length > 1) || taken.length) {
+    const spot = vcClearSpot(box, path || [], x, y, dot, tw, ls, [[lx, ly], ...[[-tw / 2, below ? -dot - 6 : dot + ls + 4], [dot + 8, ls * 0.36], [-dot - 8 - tw, ls * 0.36], [dot + 5, -dot - 3], [-dot - 5 - tw, -dot - 3], [dot + 5, dot + ls], [-dot - 5 - tw, dot + ls], [-tw / 2, -dot - ls - 8], [-tw / 2, dot + ls * 2 + 8]].map(([dx, dy]) => [x + dx, y + dy])], taken);
+    lx = spot[0]; ly = spot[1];
+  }
+  taken.push({ x0: lx, x1: lx + tw, y0: ly - ls, y1: ly + 4 });
   ctx.fillStyle = filled ? tone : pal.muted;
   ctx.textBaseline = 'alphabetic';
   vcTracked(ctx, up, lx, ly, track, 'left');
@@ -351,14 +455,15 @@ function vcPriceLine(ctx, box, chart, t, pal, tone, progress = 1, micro = 11, op
   // where the entry and exit dots go: on the line, but held apart when a quick trade would put one on top of the other
   const both = marks.entry >= 0 && marks.exit > marks.entry;
   const at = both ? vcMarkSpread(X(marks.entry), Y(pts[marks.entry].price), X(marks.exit), Y(pts[marks.exit].price), dot) : null;
-  const room = [];
+  const room = [], spot = (x, y) => ({ x0: x - dot, x1: x + dot, y0: y - dot, y1: y + dot }), taken = [];
   if (marksOn && marks.entry >= 0) {
-    room.push(vcMarkRoom(at ? at.ex : X(marks.entry), at ? at.ey : Y(pts[marks.entry].price), dot, micro));
-    if (at) room.push(vcMarkRoom(at.xx, at.xy, dot, micro));
+    const ex = at ? at.ex : X(marks.entry), ey = at ? at.ey : Y(pts[marks.entry].price);
+    room.push(vcMarkRoom(ex, ey, dot, micro, vcFloorOf(ctx))); taken.push(spot(ex, ey));
+    if (at) { room.push(vcMarkRoom(at.xx, at.xy, dot, micro, vcFloorOf(ctx))); taken.push(spot(at.xx, at.xy)); }
   }
   // the entry price as a quiet hairline, so SL, entry and TP read as three levels
   if (marks.entry >= 0 && levels.length) { ctx.fillStyle = pal.line; ctx.fillRect(box.x, Math.round(Y(pts[marks.entry].price)), box.w, 1); }
-  vcLevelLines(ctx, box, levels, Y, pal, micro, room, pts.map((p, i) => ({ x: X(i), y: Y(p.price) })));
+  taken.push(...(vcLevelLines(ctx, box, levels, Y, pal, micro, room, pts.map((p, i) => ({ x: X(i), y: Y(p.price) }))) || []));
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
   ctx.lineWidth = Math.max(1.5, box.h / 90);
@@ -373,11 +478,13 @@ function vcPriceLine(ctx, box, chart, t, pal, tone, progress = 1, micro = 11, op
     for (let i = marks.entry; i <= marks.exit; i++) (i === marks.entry ? ctx.moveTo(X(i), Y(pts[i].price)) : ctx.lineTo(X(i), Y(pts[i].price)));
     ctx.stroke();
     const goUp = pts[marks.exit].price >= pts[marks.entry].price;
+    // the line as drawn, and the other dot, so neither label lands on them
+    const path = pts.map((p, i) => ({ x: X(i), y: Y(p.price) }));
     if (!marksOn) { ctx.restore(); return true; }
-    if (X(marks.entry) <= box.x + box.w * drawn + 0.5) vcMarkDot(ctx, box, at.ex, at.ey, dot, pal, tone, false, tx('Entry'), goUp, micro);
-    if (X(marks.exit) <= box.x + box.w * drawn + 0.5) vcMarkDot(ctx, box, at.xx, at.xy, dot, pal, tone, true, tx('Exit'), !goUp, micro);
+    if (X(marks.entry) <= box.x + box.w * drawn + 0.5) vcMarkDot(ctx, box, at.ex, at.ey, dot, pal, tone, false, tx('Entry'), goUp, micro, path, taken);
+    if (X(marks.exit) <= box.x + box.w * drawn + 0.5) vcMarkDot(ctx, box, at.xx, at.xy, dot, pal, tone, true, tx('Exit'), !goUp, micro, path, taken);
   } else if (marksOn && marks.entry >= 0 && X(marks.entry) <= box.x + box.w * drawn + 0.5) {
-    vcMarkDot(ctx, box, X(marks.entry), Y(pts[marks.entry].price), dot, pal, tone, false, tx('Entry'), true, micro);
+    vcMarkDot(ctx, box, X(marks.entry), Y(pts[marks.entry].price), dot, pal, tone, false, tx('Entry'), true, micro, pts.map((p, i) => ({ x: X(i), y: Y(p.price) })), taken);
   }
   ctx.restore();
   return true;
@@ -395,7 +502,8 @@ function vcDirectPriceLine(ctx, box, t, pal, tone, progress = 1, micro = 11, opt
   const y0 = Y(entry), y1 = Y(exit);
   const dot = Math.max(4, box.h / 26);
   ctx.save();
-  vcLevelLines(ctx, box, levels, Y, pal, micro, opts.marks === false ? [] : [vcMarkRoom(x0, y0, dot, micro), vcMarkRoom(x1, y1, dot, micro)]);
+  const floor = vcFloorOf(ctx);
+  const taken = vcLevelLines(ctx, box, levels, Y, pal, micro, opts.marks === false ? [] : [vcMarkRoom(x0, y0, dot, micro, floor), vcMarkRoom(x1, y1, dot, micro, floor)]) || [];
   ctx.fillStyle = pal.line;
   ctx.fillRect(box.x, Math.round(y0), box.w, 1);
   const curX = x0 + (x1 - x0) * drawn, curY = y0 + (y1 - y0) * drawn;
@@ -408,8 +516,8 @@ function vcDirectPriceLine(ctx, box, t, pal, tone, progress = 1, micro = 11, opt
   ctx.stroke();
   const goUp = exit >= entry;
   if (opts.marks === false) { ctx.restore(); return true; }
-  vcMarkDot(ctx, box, x0, y0, dot, pal, tone, false, tx('Entry'), goUp, micro);
-  if (drawn >= 0.99) vcMarkDot(ctx, box, x1, y1, dot, pal, tone, true, tx('Exit'), !goUp, micro);
+  vcMarkDot(ctx, box, x0, y0, dot, pal, tone, false, tx('Entry'), goUp, micro, null, taken);
+  if (drawn >= 0.99) vcMarkDot(ctx, box, x1, y1, dot, pal, tone, true, tx('Exit'), !goUp, micro, null, taken);
   ctx.restore();
   return true;
 }
@@ -420,7 +528,7 @@ function vcTradeFacts(t, show = VC_SHOW) {
   const r = rMultiple(t);
   if (show.prices && !t.pnlOnly && Number.isFinite(Number(t.entry))) out.push(['Entry', tickPrice(t.entry, t)]);
   if (show.prices && !t.pnlOnly && Number.isFinite(Number(t.exit))) out.push(['Exit', tickPrice(t.exit, t)]);
-  if (show.size && !t.pnlOnly && t.qty) out.push(['Size', sizeText(t)]);
+  if (show.size && !t.pnlOnly && t.qty) out.push(['Size', LANG === 'vi' ? sizeText(t).replace(/ lots$/, ' lot') : sizeText(t)]);
   if (show.r && r !== null) out.push(['R', rLabel(r)]);
   if (show.held && t.duration > 0) out.push(['Held', shortDuration(t.duration)]);
   if (show.setup && (t.setups || []).length) out.push(['Setup', t.setups[0]]);
@@ -432,27 +540,36 @@ function vcTradeFacts(t, show = VC_SHOW) {
 const VC_TONE = { win: 'up', loss: 'down', even: 'even' };
 const VC_WORD = { win: 'win', loss: 'loss', even: 'break-even' };
 const vcSignedR = (r) => (r === null || !Number.isFinite(r) ? '' : rLabel(r));
-const vcSignedMoney = (n) => `${n > 0 ? '+' : ''}${money(n)}`;
+const vcSignedMoney = signedMoney;
 
 /** How tall a facts grid of `n` figures is. */
-function vcGridHeight(n, cellH, gap) {
-  const rows = Math.ceil(n / 2);
+function vcGridHeight(n, cellH, gap, cols = 2) {
+  const rows = Math.ceil(n / cols);
   return rows ? rows * cellH + (rows - 1) * gap : 0;
 }
 
-/** A facts grid: two columns of hairline rows, in every skin (trade cards carry no boxes). */
-function vcFactsGrid(ctx, grid, facts, pal, u, micro, cellH, gap) {
-  const colW = (grid.w - gap) / 2;
-  facts.forEach(([label, value], i) => {
-    const cx = grid.x + (i % 2) * (colW + gap);
-    const cy = grid.y + Math.floor(i / 2) * (cellH + gap);
+/** The gap between a facts grid's two columns: wider where only the labels' own width keeps them apart. */
+/** A facts grid: two columns of hairline rows (one, `cols`, when a name is too long for half), in every skin (trade
+ *  cards carry no boxes). `tight`: the short rows under the result on a wide card. */
+function vcFactsGrid(ctx, grid, facts, pal, u, micro, cellH, gap, { cols = 2, tight = false } = {}) {
+  const between = Math.max(gap, micro * 0.8);
+  const colW = cols === 1 ? grid.w : (grid.w - between) / 2;
+  const at = (i, last) => ({ x: grid.x + (i % cols) * (colW + between), y: grid.y + Math.floor(i / cols) * (cellH + gap), w: cols === 2 && i === last && i % 2 === 0 ? grid.w : colW }); // a last fact on its own takes the whole row
+  // a value: at its size, down to the floor, then ended with an ellipsis
+  const value = (text, weight, face, max, width) => {
+    const size = vcFit(ctx, String(text), (s) => `${weight} ${s}px ${face}`, max, width);
+    return { size, text: vcClip(ctx, String(text), width) };
+  };
+  facts.forEach(([label, v], i) => {
+    const { x, y, w } = at(i, facts.length - 1);
     ctx.fillStyle = pal.line;
-    ctx.fillRect(cx, cy, colW, 1);
-    vcLabel(ctx, tx(label), cx, cy + micro * 1.9, micro, pal.muted, 'left', colW);
-    const vSize = vcFit(ctx, String(value), (s) => `400 ${s}px ${VC_SANS}`, Math.round(u * 4.2), colW);
+    ctx.fillRect(x, y, w, 1);
+    const ly = y + micro * (tight ? 1.35 : 1.9);
+    vcLabel(ctx, tx(label), x, ly, micro, pal.muted, 'left', w);
+    const fit = value(v, 400, VC_SANS, Math.round(u * 4.2), w);
     ctx.fillStyle = pal.ink;
     ctx.textAlign = 'left';
-    ctx.fillText(String(value), cx, cy + cellH - u * 1.6 - vSize * 0.05);
+    ctx.fillText(fit.text, x, tight ? ly + fit.size * 1.2 : y + cellH - u * 1.6 - fit.size * 0.05);
   });
 }
 
@@ -517,17 +634,23 @@ function vcSpark(ctx, box, values, pal, tone, progress = 1) {
 /** Bars around a zero line, one per value (a day: one per trade; a week: one per day). A win stands above the line,
  *  a loss hangs below it, each as tall as its size against the largest, so a big win and a small loss look different.
  *  The zero line sits where the largest win and loss put it. `labels` (short, optional) go under the bars. */
-function vcBars(ctx, box, values, pal, progress = 1, micro = 11, labels = null, useR = false) {
+function vcBars(ctx, box, values, pal, progress = 1, micro = 11, labels = null, useR = false, face = '') {
   const vals = (values || []).map((v) => (Number.isFinite(v) ? v : 0));
   if (!vals.length) return false;
   const up = Math.max(0, ...vals), down = Math.max(0, ...vals.map((v) => -v));
-  const labelH = labels && labels.length === vals.length ? micro * 2 : 0;
+  // every bar's label when they fit side by side, every second one when they are dense, none when they still collide
+  const room = box.w / vals.length;
+  // `face`: a theme card's own face for the labels, as written; else the kit's spaced micro-labels
+  const across = (l) => { if (!face) return vcLabelWidth(ctx, l, micro); ctx.font = `500 ${micro}px ${face}`; return ctx.measureText(l).width; };
+  const widest = labels && labels.length === vals.length ? Math.max(...labels.map(across)) + micro * 0.4 : 0;
+  const every = !widest ? 0 : widest <= room ? 1 : widest <= room * 2 ? 2 : 0;
+  const labelH = every ? micro * 2 : 0;
   const area = { x: box.x, y: box.y, w: box.w, h: box.h - labelH };
   const span = up + down || 1;
   const zero = area.y + area.h * (up / span || (down ? 0 : 1));
   const grow = easeInOut(Math.max(0, Math.min(1, progress / 0.75)));
   const slot = area.w / vals.length;
-  const bw = Math.max(2, Math.min(slot * 0.56, area.h * 0.12));
+  const bw = Math.max(2, Math.min(slot * 0.56, face ? Math.max(area.h * 0.12, micro) : area.h * 0.12)); // a theme card's pills stay round in a short tile
   ctx.save();
   ctx.fillStyle = pal.line;
   ctx.fillRect(area.x, Math.round(zero), area.w, 1);
@@ -543,16 +666,24 @@ function vcBars(ctx, box, values, pal, progress = 1, micro = 11, labels = null, 
     } else {
       ctx.beginPath(); ctx.arc(x + bw / 2, zero, Math.max(2, bw / 4), 0, Math.PI * 2); ctx.fillStyle = tone; ctx.fill();
     }
-    if (labelH && labels[i]) vcLabel(ctx, labels[i], x + bw / 2 + vcLabelHalf(ctx, labels[i], micro), box.y + box.h - micro * 0.2, micro, pal.muted, 'right');
+    if (!every || i % every || !labels[i]) return;
+    const foot = box.y + box.h - micro * 0.2;
+    if (!face) { vcLabel(ctx, labels[i], x + bw / 2 + vcLabelHalf(ctx, labels[i], micro), foot, micro, pal.muted, 'right'); return; }
+    ctx.font = `500 ${micro}px ${face}`;
+    ctx.fillStyle = pal.muted;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(labels[i], x + bw / 2, foot);
+    ctx.textAlign = 'left';
   });
   ctx.restore();
   return true;
 }
 /** Half a micro-label's width, to centre it under a bar. */
 function vcLabelHalf(ctx, text, size) {
-  const t = String(text).toUpperCase();
-  ctx.font = `500 ${size}px ${VC_MONO}`;
-  return (ctx.measureText(t).width + size * 0.14 * Math.max(0, t.length - 1)) / 2;
+  const t = vcSaid(text);
+  ctx.font = `500 ${size}px ${vcMono()}`;
+  return (ctx.measureText(t).width + size * vcTrack() * Math.max(0, t.length - 1)) / 2;
 }
 
 /** What a period card draws in its middle: a day has one bar per trade in the order taken (an equity line over one
@@ -576,103 +707,170 @@ function vcPeriodChart(trades, unit, useR) {
 
 /** The layout Vision's cards share: an eyebrow (a big word and a micro tag), the hero figure, the accent word with a
  *  note beside it, an optional line of text, something in the middle (a price line, an equity line, a calendar), then
- *  the facts grid. Wide cards put the facts on the right. `c`: { pal, tone, right, eyebrow, tag, hero, word, wordNote,
- *  note, facts, limit, middle(ctx, box), middleMax }. */
+ *  the facts grid. Wide cards put the facts on the right. What does not fit beside goes under; what does not fit at
+ *  all is left out (facts) or ended with an ellipsis; a card with nothing in its middle sets the words halfway down.
+ *  `c`: { pal, tone, right, eyebrow, tag, hero, word, wordNote, note, facts, limit, share, middle(ctx, box), middleMax }. */
 function vcHeroCard(canvas, o, c) {
+  if (vcThemeCard(canvas, o, c)) return;
   const W = o.w, H = o.h;
   const ctx = canvas.getContext('2d');
   const pal = c.pal;
-  const box = vcFrame(ctx, W, H, pal, o.skin, { right: c.right, holder: o.holder, tone: c.tone, picture: o.picture, dim: o.dim, crop: o.crop, glass: o.glass });
+  const box = vcFrame(ctx, W, H, pal, o.skin, { right: c.right, holder: o.holder, tone: c.tone, picture: o.picture, dim: o.dim, crop: o.crop, glass: o.glass, theme: brandThemeOf(o) });
+  const face = pal.face || VC_SANS;
   const { u, micro } = box;
   const wide = W / H > 1.4;
-  const left = wide ? { x: box.x, y: box.y, w: box.w * 0.5, h: box.h } : box;
-  const right = wide ? { x: box.x + box.w * 0.56, y: box.y, w: box.w * 0.44, h: box.h } : null;
+  // `sideMiddle`: on a wide card the middle takes the right column and the facts sit under the hero
+  const side = wide && c.sideMiddle;
+  const share = c.share || (side ? 0.44 : 0.5); // of a wide card, the right column
+  const left = wide ? { x: box.x, y: box.y, w: box.w * (1 - share - (side ? 0.06 : 0.05)), h: box.h } : box;
+  const right = wide ? { x: box.x + box.w * (1 - share), y: box.y, w: box.w * share, h: box.h } : null;
   ctx.textBaseline = 'alphabetic';
   ctx.textAlign = 'left';
+  const words = []; // the top block: drawn once its height is known, `dy` further down when it has the room to itself
+  const say = (text, x, y, font, colour) => words.push((dy) => { ctx.font = font; ctx.fillStyle = colour; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText(text, x, y + dy); });
+  const label = (text, x, y, width) => words.push((dy) => vcLabel(ctx, text, x, y + dy, micro, pal.muted, 'left', width));
   // the eyebrow
   let y = left.y + micro;
   const eyebrow = String(c.eyebrow || '');
   // `avatar`: { img, initial } — a round picture before the eyebrow (the profile card)
   const av = c.avatar ? Math.round(u * (wide ? 8 : 7.4)) : 0;
-  const ex = left.x + (av ? av + micro * 1.1 : 0);
-  const ebSize = vcFit(ctx, eyebrow, (s) => `500 ${s}px ${VC_SANS}`, Math.round(u * (wide ? 5.4 : 4.6)), left.w * 0.7 - (ex - left.x));
+  const avW = av ? av + micro * 1.1 : 0;
+  const ebFont = (s) => `500 ${s}px ${face}`;
+  const ebMax = Math.round(u * (wide ? 5.4 : 4.6));
+  let ebSize = vcFit(ctx, eyebrow, ebFont, ebMax, left.w * (c.tag ? 0.7 : 1) - avW);
+  let ebText = vcClip(ctx, eyebrow, left.w * (c.tag ? 0.7 : 1) - avW), ebW = ctx.measureText(ebText).width;
+  const beside = !!c.tag && vcLabelFits(ctx, c.tag, micro, left.w - avW - ebW - micro * 1.2);
+  if (c.tag && !beside) { // the tag goes under, so the name has the line to itself
+    ebSize = vcFit(ctx, eyebrow, ebFont, ebMax, left.w - avW);
+    ebText = vcClip(ctx, eyebrow, left.w - avW); ebW = ctx.measureText(ebText).width;
+  }
+  const ex = left.x + avW;
   if (av) {
     y += Math.max(0, av / 2 - micro); // the picture's top sits on the frame line's gap
-    const cx = left.x + av / 2, cy = y;
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, av / 2, 0, Math.PI * 2);
-    ctx.clip();
-    if (c.avatar.img) ctx.drawImage(c.avatar.img, cx - av / 2, cy - av / 2, av, av);
-    else {
-      ctx.fillStyle = vcAlpha(pal.ink, 0.12);
-      ctx.fillRect(cx - av / 2, cy - av / 2, av, av);
-      ctx.fillStyle = pal.ink;
-      ctx.font = `500 ${Math.round(av * 0.44)}px ${VC_SANS}`;
-      ctx.textAlign = 'center';
-      ctx.fillText(String(c.avatar.initial || '').slice(0, 1).toUpperCase(), cx, cy + av * 0.16);
-      ctx.textAlign = 'left';
-    }
-    ctx.restore();
-    ctx.strokeStyle = pal.line;
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(cx, cy, av / 2, 0, Math.PI * 2);
-    ctx.stroke();
+    const cx = left.x + av / 2, at = y;
+    words.push((dy) => {
+      const cy = at + dy;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, av / 2, 0, Math.PI * 2);
+      ctx.clip();
+      if (c.avatar.img) ctx.drawImage(c.avatar.img, cx - av / 2, cy - av / 2, av, av);
+      else {
+        ctx.fillStyle = vcAlpha(pal.ink, 0.12);
+        ctx.fillRect(cx - av / 2, cy - av / 2, av, av);
+        ctx.fillStyle = pal.ink;
+        ctx.font = `500 ${Math.max(micro, Math.round(av * 0.44))}px ${face}`;
+        ctx.textAlign = 'center';
+        ctx.fillText(String(c.avatar.initial || '').slice(0, 1).toUpperCase(), cx, cy + av * 0.16);
+        ctx.textAlign = 'left';
+      }
+      ctx.restore();
+      ctx.strokeStyle = pal.line;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, av / 2, 0, Math.PI * 2);
+      ctx.stroke();
+    });
   }
-  ctx.font = `500 ${ebSize}px ${VC_SANS}`;
-  ctx.fillStyle = pal.ink;
   const ebY = y + ebSize * 0.35;
-  ctx.fillText(eyebrow, ex, ebY);
-  const ebW = ctx.measureText(eyebrow).width;
-  if (c.tag) vcLabel(ctx, c.tag, ex + ebW + micro * 1.2, ebY, micro, pal.muted, 'left', left.x + left.w - ex - ebW - micro * 1.2);
-  y += Math.max(ebSize * 0.35, av / 2) + u * (wide ? 4 : 3);
+  say(ebText, ex, ebY, ebFont(ebSize), pal.ink);
+  if (beside) label(c.tag, ex + ebW + micro * 1.2, ebY, left.w);
+  y += Math.max(ebSize * 0.35, av / 2);
+  let low = Math.max(ebY, y); // where the last thing drawn ends
+  if (c.tag && !beside) {
+    for (const line of vcLabelLines(ctx, c.tag, micro, left.w, wide ? 1 : 2)) {
+      y += micro * 1.5;
+      label(line, left.x, y, left.w);
+      low = y;
+    }
+  }
+  y += u * (wide ? 2.5 : 3);
   // the hero figure (never clipped: it shrinks to the column)
   if (c.hero) {
-    const size = vcFit(ctx, c.heroFit || c.hero, (s) => `200 ${s}px ${VC_SANS}`, Math.round(u * (wide ? 15 : 19)), left.w);
+    const heroFont = (s) => `200 ${s}px ${face}`;
+    const size = vcFit(ctx, c.heroFit || c.hero, heroFont, Math.round(u * (c.heroMax || (wide ? 15 : 19))), left.w);
+    const x = left.x - size * 0.03;
     y += size * 0.8;
-    ctx.fillStyle = pal.ink;
-    ctx.fillText(c.hero, left.x - size * 0.03, y);
-    y += u * 1.5;
+    say(c.hero, x, y, heroFont(size), pal.ink);
+    low = y + size * 0.15;
+    y += Math.max(u * 1.5, size * 0.15); // clear of the figure's comma
   }
   // the accent word in the tone, with its note
   const accSize = c.hero ? Math.round(u * (wide ? 6 : 6.4)) : Math.round(u * 16);
+  const accFont = (s) => `700 ${s}px ${pal.face || VC_ACCENT}`;
   y += accSize * 0.85;
-  const accFit = vcFit(ctx, c.word || '', (s) => `700 ${s}px ${VC_ACCENT}`, accSize, left.w);
-  ctx.fillStyle = c.tone;
-  ctx.fillText(c.word || '', left.x, y);
-  const wordW = ctx.measureText(c.word || '').width;
-  if (c.wordNote) vcLabel(ctx, c.wordNote, left.x + wordW + micro * 1.4, y, micro, pal.muted, 'left', left.w - wordW - micro * 1.4);
-  y += accFit * 0.35 + u * 4;
-  // a line of your own words
+  const accFit = vcFit(ctx, c.word || '', accFont, accSize, left.w);
+  const word = vcClip(ctx, c.word || '', left.w), wordW = ctx.measureText(word).width;
+  const noteBeside = !!c.wordNote && vcLabelFits(ctx, c.wordNote, micro, left.w - wordW - micro * 1.4);
+  say(word, left.x, y, accFont(accFit), c.tone);
+  if (noteBeside) label(c.wordNote, left.x + wordW + micro * 1.4, y, left.w - wordW - micro * 1.4);
+  low = y + accFit * 0.22;
+  y += accFit * 0.35;
+  if (c.wordNote && !noteBeside) {
+    for (const line of vcLabelLines(ctx, c.wordNote, micro, left.w, 2)) {
+      y += micro * 1.4;
+      label(line, left.x, y, left.w);
+      low = y;
+    }
+  }
+  y += u * (wide ? 2.5 : 4);
+  // a line of your own words: one line while it can stay readable, then wrapped
   if (c.note) {
-    const ns = vcFit(ctx, c.note, (s) => `400 ${s}px ${VC_SANS}`, Math.round(u * 3.4), left.w);
+    const noteFont = (s) => `400 ${s}px ${face}`;
+    const ns = vcFit(ctx, c.note, noteFont, Math.round(u * 3.4), left.w);
+    const lines = vcWrap(ctx, c.note, left.w, wide || W === H ? 2 : 3);
     y += ns * 0.4;
-    ctx.fillStyle = pal.muted;
-    ctx.fillText(c.note, left.x, y);
+    lines.forEach((line, i) => {
+      if (i) y += ns * 1.3;
+      say(line, left.x, y, noteFont(ns), pal.muted);
+    });
+    low = y + ns * 0.25;
     y += u * 3.5;
   }
   // the facts, then the middle in what is left
   const limit = c.limit ?? (wide ? 6 : W === H ? 4 : 6);
-  let shown = (c.facts || []).slice(0, limit);
-  const cellH = u * (wide ? 9.6 : 10.5) * (pal.tile ? 1.22 : 1.12);
-  const gap = u * 1.6;
-  // `sideMiddle`: on a wide card the middle takes the right column and the facts sit under the hero
-  const side = wide && c.sideMiddle;
+  const all = c.facts || [];
+  // when not every fact fits, the one the accent word's note already says (R) is the first to go
+  const lean = c.wordNote ? all.filter(([, v]) => v !== c.wordNote) : all;
+  const gap = u * (side ? 1.2 : 1.6);
+  const colW = ((side ? left.w : wide ? right.w : box.w) - Math.max(gap, micro * 0.8)) / 2;
+  // a name too long for half the grid: under the hero of a wide card the facts then stand one to a row
+  const long = ([k]) => !vcLabelFits(ctx, tx(k), micro, colW);
+  const cols = side && all.slice(0, limit).some(long) ? 1 : 2;
+  // elsewhere that fact takes a whole row of its own (the last, alone) or gives its place to the next one: never cut
+  const take = (n) => {
+    const pool = n < all.length ? lean : all, first = pool.slice(0, n);
+    if (cols === 1 || !first.some(long)) return first;
+    const short = pool.filter((f) => !long(f)).slice(0, n), one = first.find(long);
+    if (short.length % 2 === 0 && short.length < n) return [...short, one];
+    return short.length === n && n % 2 ? [...short.slice(0, n - 1), one] : short;
+  };
+  let shown = take(Math.min(limit, all.length));
+  const valueSize = Math.max(Math.round(u * 4.2), Math.round(micro * 1.15));
+  // under the hero of a wide card the rows are short
+  const cellH = side ? Math.round(micro * 1.7 + valueSize * 1.2)
+    : Math.max(u * (wide ? 9.6 : 10.5) * (pal.tile ? 1.22 : 1.12), micro * 2.1 + valueSize * 1.2 + u * 1.6);
+  const fewer = () => { const n = shown.length; shown = take(cols === 1 ? n - 1 : n - (n % 2 || 2)); };
   const place = () => {
-    const gridH = vcGridHeight(shown.length, cellH, gap);
+    const gridH = vcGridHeight(shown.length, cellH, gap, cols);
     const grid = side ? { x: left.x, y: box.y + box.h - gridH, w: left.w }
       : wide ? { x: right.x, y: right.y + (right.h - gridH) / 2, w: right.w } : { x: box.x, y: box.y + box.h - gridH, w: box.w };
-    return { grid, space: (wide && !side ? box.y + box.h : grid.y - u * 4) - y };
+    return { grid, space: ((wide && !side) || !shown.length ? box.y + box.h : grid.y - u * 4) - y }; // no facts: the middle has the foot too
   };
   let { grid, space } = place();
   // `middleMin` (in u): the middle keeps at least this much height, a row of facts giving way for it
-  if (c.middle && !side && c.middleMin) while (space < u * c.middleMin && shown.length > 2) { shown = shown.slice(0, shown.length - (shown.length % 2 || 2)); ({ grid, space } = place()); }
-  // facts under the hero give way, a row at a time, rather than run into the result
-  if (side) while (grid.y < y && shown.length > 2) { shown = shown.slice(0, shown.length - (shown.length % 2 || 2)); ({ grid, space } = place()); }
-  if (side && c.middle) c.middle(ctx, right, { u, micro });
-  else if (c.middle && space > u * 10) c.middle(ctx, { x: left.x, y: y + u, w: left.w, h: Math.min(space - u * 2, c.middleMax || u * 30) }, { u, micro });
-  vcFactsGrid(ctx, grid, shown, pal, u, micro, cellH, gap);
+  if (c.middle && !wide && c.middleMin) while (space < u * c.middleMin && shown.length > 2) { fewer(); ({ grid, space } = place()); }
+  // facts give way, a row at a time, rather than run into the words above them
+  if (side || !wide) while (shown.length && grid.y < low + u) { fewer(); ({ grid, space } = place()); }
+  if (c.middle && !side && !wide && space <= u * 10) while (shown.length && space <= u * 10) { fewer(); ({ grid, space } = place()); }
+  const drawMiddle = !!c.middle && (side || space > u * 10);
+  // with nothing in the middle, the words stand halfway between the top and what is under them
+  const foot = shown.length && (side || !wide) ? grid.y : box.y + box.h;
+  const dy = drawMiddle ? 0 : Math.max(0, (foot - low - micro * 0.6) / 2);
+  words.forEach((draw) => draw(dy));
+  ctx.textAlign = 'left';
+  if (drawMiddle) c.middle(ctx, side ? right : { x: left.x, y: y + u, w: left.w, h: Math.min(space - u * 2, c.middleMax || u * 30) }, { u, micro });
+  vcFactsGrid(ctx, grid, shown, pal, u, micro, cellH, gap, { cols, tight: side });
 }
 
 /** A figure on its way up: whole while the final one is whole, so it never grows wider than where it lands. */
@@ -680,23 +878,46 @@ const vcCount = (v, f) => (f >= 1 ? v : Math.abs(v - Math.round(v)) < 0.005 ? Ma
 
 /** The trade P&L card. `o`: { w, h, skin, settings, hideMoney, chart (price data or null), showChart, holder }. */
 function drawVisionTradeCard(canvas, t, o) {
-  const pal = vcPalette(o.skin, o.settings);
   const pnl = netPnl(t);
-  const outcome = vcOutcome(pnl);
-  const tone = pal[VC_TONE[outcome]];
-  const r = vcSignedR(rMultiple(t));
+  const rVal = rMultiple(t);
+  const r = vcSignedR(rVal);
+  // the count-up, in every finish; the type is fitted on the final figure (heroFit)
   const progress = o.progress === undefined ? 1 : o.progress;
   const counted = easeOut(progress);
   const heroFit = o.hideMoney ? r : vcSignedMoney(pnl);
-  const hero = progress >= 1 ? heroFit : o.hideMoney ? (r ? vcSignedR(rMultiple(t) * counted) : r) : vcSignedMoney(vcCount(pnl, counted));
+  const hero = progress >= 1 ? heroFit : o.hideMoney ? (r ? vcSignedR(rVal * counted) : r) : vcSignedMoney(vcCount(pnl, counted));
+  if ((o.finish === 'monopo' || o.finish === 'studio') && typeof drawEditorialCard === 'function') {
+    const sub = [String(t.symbol || '').toUpperCase(), String(t.direction || '').toUpperCase(), Array.isArray(t.setups) && t.setups[0] ? t.setups[0] : ''].filter(Boolean).join('  ·  ');
+    const out = vcOutcome(pnl), show = vcShown(o.settings);
+    drawEditorialCard(canvas, {
+      kicker: `VISION · ${tx('Trade')}`,
+      right: [show.date && t.date, show.time && t.time].filter(Boolean).join(' · '),
+      badge: [t.direction && tx(String(t.direction).toUpperCase() === 'SHORT' ? 'Short' : 'Long'), tx(VC_WORD[out])].filter(Boolean).join(' · '),
+      hero: hero || '—', heroFit: heroFit || '—', sub, isWin: out !== 'loss',
+      // the same choices as the theme's card: prices, size, R and hold as ticked, the line with its entry and exit
+      facts: vcTradeFacts(t, show),
+      middle: !o.showChart || t.pnlOnly ? null : (ctx, b, k) => {
+        const line = { levels: vcLevels(t, show), marks: show.marks }, tone = k.pal[VC_TONE[out]];
+        if (o.chart && o.chart.points && o.chart.points.length >= 2 && vcPriceLine(ctx, b, o.chart, t, k.pal, tone, progress, k.micro, line)) return;
+        vcDirectPriceLine(ctx, b, t, k.pal, tone, progress, k.micro, line);
+      },
+    }, o);
+    return;
+  }
+  const pal = vcPalette(o.skin, o.settings, o);
+  const outcome = vcOutcome(pnl);
+  const tone = pal[VC_TONE[outcome]];
   const side = String(t.direction || '').toUpperCase();
   const show = vcShown(o.settings);
   const line = { levels: vcLevels(t, show), marks: show.marks };
+  const tag = side ? tx(side === 'SHORT' ? 'Short' : 'Long') : '';
   vcHeroCard(canvas, o, {
-    pal, tone,
-    right: [t.date, t.time].filter(Boolean).join(' · '),
+    pal, tone, outcome,
+    right: [show.date && t.date, show.time && t.time].filter(Boolean).join(' · '),
     eyebrow: t.symbol,
-    tag: side ? tx(side === 'SHORT' ? 'Short' : 'Long') : '',
+    file: [t.symbol, show.date && t.date],
+    tag, titleTag: tag,
+    line: !o.showChart || t.pnlOnly ? null : { trade: t, chart: o.chart, loading: o.loading, progress, ...line },
     hero, heroFit,
     word: tx(VC_WORD[outcome]),
     wordNote: o.hideMoney || !show.r ? '' : r,
@@ -713,7 +934,7 @@ function drawVisionTradeCard(canvas, t, o) {
   });
 }
 
-/** What the Share day / week / month card says, rules kept first: periodFacts plus rules, worst trade and green days. */
+/** What the Share day / week / month card says, rules kept first: periodFacts plus rules, worst trade and winning days. */
 function vcPeriodFacts(d, useR) {
   const fmt = (v) => (useR ? vcSignedR(v) : vcSignedMoney(v));
   const out = [];
@@ -722,39 +943,67 @@ function vcPeriodFacts(d, useR) {
   out.push(['Win rate', `${Math.round(d.winRate)}%`]);
   if (d.bestValue !== null && Number.isFinite(d.bestValue)) out.push(['Best trade', fmt(d.bestValue)]);
   if (d.count > 1 && d.worstValue !== null && Number.isFinite(d.worstValue)) out.push(['Worst trade', fmt(d.worstValue)]);
-  if (d.days > 1) out.push(['Green days', `${d.greenDays} / ${d.days}`]);
+  if (d.days > 1) out.push(['Winning days', `${d.greenDays} / ${d.days}`]);
   return out;
 }
 
-/** Worst trade and green days for the period card (periodFacts has the rest). */
+/** Worst trade and winning days for the period card (periodFacts has the rest). */
 function vcPeriodExtra(trades, useR) {
   const value = (t) => (useR ? rMultiple(t) : netPnl(t));
   const worst = trades.length ? trades.reduce((a, t) => (netPnl(t) < netPnl(a) ? t : a), trades[0]) : null;
   const byDay = new Map();
-  for (const t of trades) byDay.set(t.date, (byDay.get(t.date) || 0) + netPnl(t));
+  for (const t of trades) byDay.set(t.date, toCent((byDay.get(t.date) || 0) + netPnl(t)));
   return { worstValue: worst ? value(worst) : null, days: byDay.size, greenDays: [...byDay.values()].filter((v) => vcOutcome(v) === 'win').length };
 }
 
 /** The Share day / week / month card. `d`: periodFacts + { label, title, rules, message }; `o` as for the trade card. */
 function drawVisionPeriodCard(canvas, d, o) {
-  const pal = vcPalette(o.skin, o.settings);
+  if ((o.finish === 'monopo' || o.finish === 'studio') && typeof drawEditorialCard === 'function') {
+    const useR = !!d.useR;
+    const fmt = (v) => (v === null || !Number.isFinite(v) ? '—' : useR ? vcSignedR(v) : vcSignedMoney(v));
+    const progress = o.progress === undefined ? 1 : o.progress, prog = easeOut(progress);
+    const heroFit = d.count ? fmt(d.total) : fmt(0);
+    const hero = progress >= 1 || !d.count || !Number.isFinite(d.total) ? heroFit : useR ? vcSignedR(d.total * prog) : vcSignedMoney(vcCount(d.total, prog));
+    drawEditorialCard(canvas, {
+      kicker: `VISION · ${tx(d.label || 'Day')}`,
+      right: d.title || '',
+      badge: !d.count ? tx('No trades') : d.total === null ? tx('No R yet') : `${tx(d.label || 'Day')} · ${tx(d.total > 0 ? 'win' : d.total < 0 ? 'loss' : 'break-even')}`,
+      hero, heroFit,
+      sub: d.message || `${d.count} ${tx(d.count === 1 ? 'trade' : 'trades')}`,
+      isWin: d.count > 0 && d.total > 0,
+      equity: d.equity || [],
+      middle: d.total !== null && d.chart && d.chart.kind === 'bars' ? (ctx, b, k) => vcBars(ctx, b, d.chart.values, k.pal, progress, k.micro, d.chart.labels, useR) : null,
+      facts: vcPeriodFacts(d, useR),
+    }, o);
+    return;
+  }
+  const pal = vcPalette(o.skin, o.settings, o);
   const useR = !!d.useR;
   const known = d.total !== null && Number.isFinite(d.total);
   const outcome = !d.count || !known ? 'even' : useR ? (d.total > 0 ? 'win' : d.total < 0 ? 'loss' : 'even') : vcOutcome(d.total);
   const tone = pal[VC_TONE[outcome]];
   const prog = easeOut(o.progress === undefined ? 1 : o.progress);
+  const tag = d.count ? `${d.count} ${tx(d.count === 1 ? 'trade' : 'trades')}` : '';
+  const moved = o.progress === undefined ? 1 : o.progress;
+  const bars = known && d.chart && d.chart.kind === 'bars' ? d.chart : null;
+  const run = d.chart ? d.chart.values : d.equity;
   vcHeroCard(canvas, o, {
-    pal, tone,
-    right: d.title,
+    pal, tone, outcome,
+    right: vcShown(o.settings).date ? d.title : '',
     eyebrow: tx(d.label),
-    tag: d.count ? `${d.count} ${tx(d.count === 1 ? 'trade' : 'trades')}` : '',
+    file: [String((vcShown(o.settings).date && d.title) || tx(d.label)).split(' · ')[0]],
+    tag, more: tag,
+    bars: bars ? { values: bars.values, labels: bars.labels, useR, progress: moved } : null,
+    curve: known && !bars && run && run.length >= 2 ? { values: run, progress: moved } : null,
     hero: !d.count ? '' : !known ? '—' : (useR ? vcSignedR(d.total * prog) : vcSignedMoney(vcCount(d.total, prog))),
     heroFit: d.count ? (!known ? '—' : useR ? vcSignedR(d.total) : vcSignedMoney(d.total)) : '',
-    word: d.count ? tx(VC_WORD[outcome]) : tx('No trades'),
+    // no stop on any of these trades: there is no R to call a win, a loss or break-even
+    word: !d.count ? tx('No trades') : known ? tx(VC_WORD[outcome]) : tx('No R yet'),
+    wordNote: d.count && !known ? tx('add a stop to your trades') : '',
     note: d.message || '',
     facts: vcPeriodFacts(d, useR),
-    middleMin: d.chart ? 22 : 0, middleMax: o.h * 0.42,
-    middle: d.chart && d.chart.kind === 'bars' ? (ctx, b, k) => vcBars(ctx, b, d.chart.values, pal, o.progress === undefined ? 1 : o.progress, (k && k.micro) || 11, d.chart.labels, useR)
+    middleMin: d.chart && known ? 22 : 0, middleMax: o.h * 0.42,
+    middle: !known ? null : d.chart && d.chart.kind === 'bars' ? (ctx, b, k) => vcBars(ctx, b, d.chart.values, pal, o.progress === undefined ? 1 : o.progress, (k && k.micro) || 11, d.chart.labels, useR)
       : (d.chart ? d.chart.values : d.equity) && (d.chart ? d.chart.values : d.equity).length >= 2 ? (ctx, b) => vcSpark(ctx, b, d.chart ? d.chart.values : d.equity, pal, tone, o.progress === undefined ? 1 : o.progress) : null,
   });
 }
@@ -779,20 +1028,27 @@ function vcQuoteFrame(ctx, W, H, pal, skin, date, opts = {}) {
 
 /** The daily line as a Vision share image: the quote is the only headline, with its source and the shared card frame. */
 function drawVisionQuoteCard(canvas, data, o) {
+  if ((o.finish === 'monopo' || o.finish === 'studio') && typeof drawEditorialCard === 'function') {
+    drawEditorialCard(canvas, { kicker: `VISION · ${tx('Note')}`, right: data.date || '', badge: tx('Reflection'), hero: `“${data.line || ''}”`, sub: data.by || '', isQuote: true, isWin: true, facts: [] }, o);
+    return;
+  }
   const W = o.w, H = o.h, ctx = canvas.getContext('2d');
-  const pal = vcPalette(o.skin, o.settings);
-  const box = vcQuoteFrame(ctx, W, H, pal, o.skin, data.date, { picture: o.picture, dim: o.dim, crop: o.crop, glass: o.glass });
+  const pal = vcPalette(o.skin, o.settings, o);
+  if (vcThemeCard(canvas, o, { pal, right: data.date, quote: data.line || '', by: data.by || '' })) return;
+  const box = vcQuoteFrame(ctx, W, H, pal, o.skin, data.date, { picture: o.picture, dim: o.dim, crop: o.crop, glass: o.glass, theme: brandThemeOf(o) });
+  const face = pal.face || VC_SANS;
   const maxWidth = box.w * 0.88;
-  let size = Math.round(Math.min(box.w * 0.06, box.h * 0.12));
-  const min = Math.max(20, Math.round(size * 0.58));
+  let size = Math.max(box.micro, Math.round(Math.min(box.w * 0.06, box.h * 0.12)));
+  const min = Math.max(box.micro, Math.round(size * 0.58));
   let lines;
   do {
-    ctx.font = `500 ${size}px ${VC_SANS}`;
+    ctx.font = `500 ${size}px ${face}`;
     lines = quoteCardLines(ctx, data.line, maxWidth);
     if (lines.length * size * 1.28 <= box.h * 0.72 || size <= min) break;
     size -= 1;
   } while (size > min);
-  ctx.font = `500 ${size}px ${VC_SANS}`;
+  ctx.font = `500 ${size}px ${face}`;
+  lines = vcWrap(ctx, data.line, maxWidth, Math.max(1, Math.floor((box.h * 0.72) / (size * 1.28))));
   ctx.fillStyle = pal.ink;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -849,12 +1105,11 @@ function vcToggles(modal, parent, label, items) {
   if (!items.length) return null;
   const row = parent.createDiv({ cls: 'tvj-chart-row tvj-vc-row' });
   row.createDiv({ cls: 'tvj-tf-label', text: tx(label) });
-  const liquid = isLiquid();
-  const box = row.createDiv({ cls: liquid ? 'vk-tabs vk-vc-seg' : 'tvj-seg', attr: { role: 'group', 'aria-label': tx(label) } });
+  const box = row.createDiv({ cls: 'vk-tabs vk-vc-seg', attr: { role: 'group', 'aria-label': tx(label) } });
   for (const [key, text] of items) {
-    const b = box.createEl('button', { cls: liquid ? 'vk-tab' : '', attr: { type: 'button' } });
-    if (liquid) b.createSpan({ cls: 'vk-tab-text', text: tx(text) }); else b.setText(tx(text));
-    const paint = () => { const on = vcShown(modal.plugin.settings)[key]; b.toggleClass(liquid ? 'is-active' : 'is-on', on); b.setAttribute('aria-pressed', String(on)); };
+    const b = box.createEl('button', { cls: 'vk-tab', attr: { type: 'button' } });
+    b.createSpan({ cls: 'vk-tab-text', text: tx(text) });
+    const paint = () => { const on = vcShown(modal.plugin.settings)[key]; b.toggleClass('is-active', on); b.setAttribute('aria-pressed', String(on)); };
     paint();
     b.addEventListener('click', () => {
       const show = { ...vcShown(modal.plugin.settings) };
@@ -876,13 +1131,13 @@ function vcSeg(parent, label, options, now, pick) {
   const row = parent.createDiv({ cls: 'tvj-chart-row tvj-vc-row' });
   row.createDiv({ cls: 'tvj-tf-label', text: tx(label) });
   let cur = now;
-  // Vision: kit tabs; Classic keeps the old segmented control. pick(value) runs once per change
+  // kit tabs. pick(value) runs once per change
   const sw = vkSwitch(row, options.map(([value, text]) => [value, tx(text)]), cur, (value) => {
     if (cur === value) return;
     cur = value;
     sw.vkSet(value);
     pick(value);
-  }, { aria: tx(label), cls: 'vk-vc-seg', pressed: true });
+  }, { aria: tx(label), cls: 'vk-vc-seg' });
 }
 
 /** Interactive crop & trim modal for the card background video (or image): drag preview to pan, zoom slider, and
@@ -986,14 +1241,14 @@ class VideoCropModal extends ThemedModal {
         this.crop.start = Math.min(v, (this.crop.end || dur) - 0.4);
         startCtl.inp.value = String(this.crop.start);
         startCtl.read.setText(fmtSec(this.crop.start));
-        try { pic.currentTime = this.crop.start; } catch (e) {}
+        try { pic.currentTime = this.crop.start; } catch { /* not loaded far enough yet */ }
         paint();
       });
       endCtl = addSlider('End', 0.4, dur, 0.1, this.crop.end, fmtSec, (v) => {
         this.crop.end = Math.max(v, this.crop.start + 0.4);
         endCtl.inp.value = String(this.crop.end);
         endCtl.read.setText(fmtSec(this.crop.end));
-        try { pic.currentTime = Math.max(this.crop.start, this.crop.end - 0.2); } catch (e) {}
+        try { pic.currentTime = Math.max(this.crop.start, this.crop.end - 0.2); } catch { /* not loaded far enough yet */ }
         paint();
       });
     }
@@ -1004,7 +1259,7 @@ class VideoCropModal extends ThemedModal {
         if (!canvas.isConnected) return;
         const rng = vcVideoClipRange(dur, this.crop);
         if (dur > 0 && (pic.currentTime >= rng.end - 0.04 || pic.currentTime < rng.start - 0.08)) {
-          try { pic.currentTime = rng.start; } catch (e) {}
+          try { pic.currentTime = rng.start; } catch { /* not loaded far enough yet */ }
         }
         paint();
         this.raf = window.requestAnimationFrame(tick);
@@ -1022,7 +1277,7 @@ class VideoCropModal extends ThemedModal {
       if (startCtl && endCtl) {
         startCtl.inp.value = '0'; startCtl.read.setText(fmtSec(0));
         endCtl.inp.value = String(dur); endCtl.read.setText(fmtSec(dur));
-        try { pic.currentTime = 0; } catch (e) {}
+        try { pic.currentTime = 0; } catch { /* not loaded far enough yet */ }
       }
       paint();
     });
@@ -1069,7 +1324,8 @@ function vcDialog(modal, contentEl, spec) {
 
   let wallPic = null; // with glass on and no card picture, the app's own wallpaper is what gets blurred
   const glassOn = () => !!(settings.visionCard || {}).glass;
-  const opts = () => ({ ...look, ...(moving ? { skin: 'glass' } : {}), w, h, settings, picture: bgPicture || (glassOn() ? wallPic : null), dim, crop, glass: glassOn() });
+  const finishNow = () => vcCardChoices(settings).finish;
+  const opts = () => ({ ...look, ...(moving ? { skin: 'glass' } : {}), finish: finishNow(), w, h, settings, picture: bgPicture || (glassOn() ? wallPic : null), dim, crop, glass: glassOn() });
   const motion = { start: -Infinity, raf: 0 };
   const seconds = () => (performance.now() - motion.start) / 1000;
   const draw = () => { if (canvas.isConnected || !contentEl.isConnected) spec.draw(canvas, moving ? { ...opts(), progress: chartProgress(seconds()) } : opts()); };
@@ -1107,6 +1363,7 @@ function vcDialog(modal, contentEl, spec) {
 
   const controls = side.createDiv({ cls: 'tvj-vc-controls' });
   vcCardRow(modal, controls, spec.card, spec.third);
+  vcSeg(controls, vbSay('Finish', 'Phong cách'), [['native', vbSay('Theme', 'Giao diện')], ['monopo', 'monopo Flow'], ['studio', 'Studio Print']], finishNow(), (v) => vcKeep(modal, { finish: v }));
   vcSeg(controls, 'Size', Object.entries(VC_SIZES).map(([k, [, , name]]) => [k, name]), look.size, (v) => vcKeep(modal, { size: v }));
   vcGlassRow(controls, settings, (on) => vcKeep(modal, { glass: on }));
   if (!hasBg && plugin && plugin.wallpaperUrl && !plugin.wallVideoUrl && typeof Image === 'function') {
@@ -1216,7 +1473,7 @@ function vcDialog(modal, contentEl, spec) {
             const blob = await renderCardGif(gifSrc, (d, tot) => notice.setMessage(`${tx('Encoding the GIF…')} ${d}/${tot}`), clipSeconds(plugin.settings));
             const saved = blob ? await plugin.saveClip(blob, title(), 'gif') : null;
             if (saved) notify(`Saved: ${saved}`);
-          } catch (err) { notify('Could not make a GIF of this card.'); } finally { notice.hide(); }
+          } catch { notify('Could not make a GIF of this card.'); } finally { notice.hide(); }
         }));
         if (spec.actions) {
           const tmp = createDiv();
@@ -1338,7 +1595,7 @@ async function copyTradeSummary(plugin, trades) {
   try {
     await navigator.clipboard.writeText(text);
     notify(tx('Summary copied to the clipboard.'));
-  } catch (e) {
+  } catch {
     notify(tx('Could not copy summary.'));
   }
 }
@@ -1361,9 +1618,9 @@ async function copyVisionTradeCard(plugin, item) {
           tradeChart(t, 'auto', settings.databentoKey || ''),
           new Promise((resolve) => window.setTimeout(() => resolve(null), 3500)),
         ]);
-      } catch (e) { chart = null; }
+      } catch { chart = null; }
     }
-    const sheet = await sharpCard((c) => drawVisionTradeCard(c, t, { ...look, skin, w, h, settings, hideMoney: !!settings.hideMoney, showChart, chart }), w, h);
+    const sheet = await sharpCard((c) => drawVisionTradeCard(c, t, { ...look, skin, ...vcCardChoices(settings, t), w, h, settings, showChart, chart }), w, h);
     return new Promise((resolve, reject) => sheet.toBlob((b) => (b ? resolve(b) : reject(new Error('the card could not be turned into a picture'))), 'image/png'));
   };
   try {
@@ -1387,7 +1644,7 @@ class TradeShareSuggest extends FuzzySuggestModal {
   }
   onOpen() {
     if (super.onOpen) super.onOpen();
-    if (isLiquid() && typeof vkModalSkin === 'function') vkModalSkin(this);
+    if (typeof vkModalSkin === 'function') vkModalSkin(this);
   }
   getItems() {
     const items = this.plugin.getTrades(null, true).slice().sort((a, b) => byTime(b.trade, a.trade));
@@ -1450,14 +1707,14 @@ TradeCardModal.prototype.renderVisionTrade = function renderVisionTrade(contentE
     card: 'trade',
     third: ['chart', 'Replay'],
     label: `${t.symbol} ${tx(t.direction === 'short' ? 'Short' : 'Long')} ${tx('card')}`,
-    draw: (canvas, o) => drawVisionTradeCard(canvas, t, { ...o, hideMoney: !!settings.hideMoney || (!vcShown(settings).usd && rMultiple(t) !== null), showChart: o.chart || vcLook(settings, 'trade').skin === 'chart', chart: state.chart, loading: state.loading }),
+    draw: (canvas, o) => drawVisionTradeCard(canvas, t, { ...o, hideMoney: vcCardChoices(settings, t).hideMoney, showChart: o.chart || vcLook(settings, 'trade').skin === 'chart', chart: state.chart, loading: state.loading }),
     // Replay always has the line: it is what moves
     rows: (controls, look) => {
       if (look.skin !== 'chart') vcSeg(controls, 'Price line', [[true, 'Show'], [false, 'Hide']], look.chart, (v) => { vcKeep(this, { chart: v }); if (v) loadChart(); });
       // what the line and the card show; a chip only for what this trade has
       if (!t.pnlOnly) vcToggles(this, controls, 'Line', [['marks', 'Entry · exit'], ...(Number.isFinite(t.stop) && t.stop !== null ? [['sl', 'Stop loss']] : []), ...(Number.isFinite(t.target) && t.target !== null ? [['tp', 'Target']] : [])]);
       const hasR = rMultiple(t) !== null;
-      vcToggles(this, controls, 'Show', [...(hasR && !settings.hideMoney ? [['usd', '$']] : []), ...(hasR ? [['r', 'R']] : []), ...(!t.pnlOnly && t.qty ? [['size', 'Size']] : []), ...(t.duration > 0 ? [['held', 'Hold']] : [])]);
+      vcToggles(this, controls, 'Show', [['date', 'Date'], ...(t.time ? [['time', 'Time']] : []), ...(hasR && !settings.hideMoney ? [['usd', '$']] : []), ...(hasR ? [['r', 'R']] : []), ...(!t.pnlOnly && t.qty ? [['size', 'Size']] : []), ...(t.duration > 0 ? [['held', 'Hold']] : [])]);
     },
     actions: (actions) => { actions.createEl('button', { text: tx('Copy summary') }).addEventListener('click', () => copyTradeSummary(this.plugin, [t])); },
     saveName: (look) => `${t.date} ${t.symbol} ${t.direction} ${look.skin === 'light' ? 'report' : 'card'}`,
@@ -1482,7 +1739,10 @@ PeriodCardModal.prototype.renderVisionPeriod = function renderVisionPeriod(conte
     third: ['studio', 'Replay'],
     label: `${tx(info.label)} ${info.title} ${tx('card')}`,
     draw: (canvas, o) => { d = { ...build(), message: this.message }; drawVisionPeriodCard(canvas, d, o); },
-    rows: (controls) => { if (!settings.hideMoney) vcSeg(controls, 'Unit', [[false, '$'], [true, 'R']], this.hideMoney, (v) => { this.hideMoney = v; this.vcLive.draw(); }); },
+    rows: (controls) => {
+      if (!settings.hideMoney) vcSeg(controls, 'Unit', [[false, '$'], [true, 'R']], this.hideMoney, (v) => { this.hideMoney = v; this.vcLive.draw(); });
+      vcToggles(this, controls, 'Show', [['date', 'Date']]);
+    },
     extra: (controls, draw) => {
       const input = controls.createEl('input', { type: 'text', cls: 'tvj-period-message tvj-vc-message', attr: { placeholder: tx('Say something about it'), 'aria-label': tx('Your message'), maxlength: '80' } });
       input.value = this.message;
@@ -1502,9 +1762,9 @@ function vcDayFigure(day, useR) {
   return `${v > 0 ? '+' : v < 0 ? '−' : ''}${body}`;
 }
 
-/** A day's outcome on the month card: by the sign of its R in R, else by its money and the break-even range. */
+/** A day's outcome on the month card: by the sign of its R in R (when the day has one), else by its money and the break-even range. */
 function vcDayOutcome(day, useR) {
-  if (useR) return day.r > 0 ? 'win' : day.r < 0 ? 'loss' : 'even';
+  if (useR && day.r !== null) return day.r > 0 ? 'win' : day.r < 0 ? 'loss' : 'even';
   return vcOutcome(day.pnl);
 }
 
@@ -1517,16 +1777,15 @@ function vcMonthFacts(data, rules, useR) {
   const fmt = (v) => (useR ? vcSignedR(v) : vcSignedMoney(v));
   const out = [];
   if (rules && rules.total) out.push(['Rules kept', `${rules.kept} / ${rules.total}`]);
-  out.push(['Green days', `${list.filter((d) => vcDayOutcome(d, useR) === 'win').length} / ${t.traded}`]);
+  out.push(['Winning days', `${list.filter((d) => vcDayOutcome(d, useR) === 'win').length} / ${t.traded}`]);
   if (vals.length) out.push(['Best day', fmt(Math.max(...vals))]);
   if (vals.length > 1) out.push(['Worst day', fmt(Math.min(...vals))]);
   if (t.ntd) out.push(['No-trade days', String(t.ntd)]);
   return out;
 }
 
-/** The month as a calendar: Monday to Friday (Saturday and Sunday too when one was traded), each traded day tinted
- *  in its outcome with its figure, passed weekdays without a trade outlined, days still to come faint. */
-function vcCalendar(ctx, box, data, pal, useR, u, micro, today) {
+/** The month's days as they sit on a calendar: { cells: [{ n, col, row, date }], cols, rows, days }. */
+function vcMonthCells(data) {
   const { year, month, days } = data;
   const ym = `${year}-${String(month).padStart(2, '0')}`;
   const daysIn = new Date(year, month, 0).getDate();
@@ -1546,22 +1805,33 @@ function vcCalendar(ctx, box, data, pal, useR, u, micro, today) {
   const first = cells.length ? cells[0].row : 0;
   for (const cell of cells) cell.row -= first;
   const rows = row - first + 1;
+  return { cells, cols, rows, days };
+}
+
+/** The month as a calendar: Monday to Friday (Saturday and Sunday too when one was traded), each traded day tinted
+ *  in its outcome with its figure, passed weekdays without a trade outlined, days still to come faint. */
+function vcCalendar(ctx, box, data, pal, useR, u, micro, today) {
+  const { cells, cols, rows, days } = vcMonthCells(data);
   const gap = u * 0.9;
-  const headH = micro * 2.1;
+  const headH = micro * (vcFloorOf(ctx) ? 1.6 : 2.1);
   const cellW = (box.w - gap * (cols - 1)) / cols;
   const cellH = Math.min((box.h - headH - gap * (rows - 1)) / rows, cellW * 0.8);
-  if (cellH < micro * 1.4) return;
+  if (cellH < micro * 1.2) return;
   const names = LANG === 'vi' ? ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'] : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   for (let c = 0; c < cols; c++) vcLabel(ctx, names[c], box.x + c * (cellW + gap), box.y + micro, micro, pal.muted, 'left', cellW);
-  const radius = pal.tile ? u * 1.4 : u * 0.5;
-  const inset = Math.min(u * 1.3, cellW * 0.1);
-  const showFigure = cellH > micro * 1.9;
-  // short cells put the day number and the figure on one line; taller ones stack them
-  const oneLine = cellH < micro * 3.6;
-  // one size for every figure, so the calendar reads as a grid (fits the longest one; the day number may be two digits)
-  const room = oneLine ? cellW - inset * 2 - micro * 1.8 - u : cellW - inset * 2;
-  const max = Math.round(Math.min(u * 3.4, oneLine ? cellH * 0.42 : cellH * 0.36));
-  const figSize = showFigure ? Math.min(max, ...[...days.values()].map((day) => vcFit(ctx, vcDayFigure(day, useR), (s) => `400 ${s}px ${VC_SANS}`, max, room))) : 0;
+  const radius = pal.corner !== undefined ? Math.min(cellW, cellH) * pal.corner : pal.tile ? u * 1.4 : u * 0.5;
+  const face = pal.face || VC_SANS;
+  const inset = Math.min(u * 1.3, cellW * 0.07);
+  // tall cells stack the day number over its figure; short ones hold one line, where a traded day's figure has it
+  const stack = cellH >= micro * 2.05, roomy = cellH >= micro * 2.7;
+  // one form and one size for every figure, so the calendar reads as a grid: the longest form that fits every day
+  // at no less than the floor (+$1.2k, then +1.2k), else the tints alone
+  const room = cellW - inset * 2;
+  const forms = [(day) => vcDayFigure(day, useR), (day) => vcDayFigure(day, useR).replace(MONEY_FX.symbol, '')];
+  ctx.font = `400 ${micro}px ${face}`;
+  const form = forms.find((f) => [...days.values()].every((day) => ctx.measureText(f(day)).width <= room));
+  const max = Math.max(micro, Math.round(Math.min(u * 3.4, cellH * (stack ? 0.36 : 0.6))));
+  const figSize = form ? Math.min(max, ...[...days.values()].map((day) => vcFit(ctx, form(day), (s) => `400 ${s}px ${face}`, max, room, micro))) : 0;
   for (const cell of cells) {
     const x = box.x + cell.col * (cellW + gap);
     const y = box.y + headH + cell.row * (cellH + gap);
@@ -1577,18 +1847,18 @@ function vcCalendar(ctx, box, data, pal, useR, u, micro, today) {
       ctx.lineWidth = 1.5;
       ctx.stroke();
     }
-    const numY = oneLine ? y + cellH / 2 + micro * 0.32 : y + inset + micro * 0.75;
-    ctx.save();
-    ctx.globalAlpha = future ? 0.35 : 1;
-    vcLabel(ctx, String(cell.n), x + inset, numY, micro * 0.9, pal.muted, 'left', cellW - inset * 2);
-    ctx.restore();
-    const fig = day && showFigure ? vcDayFigure(day, useR) : '';
+    const fig = day && form ? form(day) : '';
+    if (stack || !fig) {
+      ctx.save();
+      ctx.globalAlpha = future ? 0.35 : 1;
+      vcLabel(ctx, String(cell.n), x + inset, !stack ? y + cellH / 2 + micro * 0.36 : y + (roomy ? inset + micro * 0.75 : micro * 0.95), micro, pal.muted, 'left', cellW - inset * 2);
+      ctx.restore();
+    }
     if (fig) {
-      const size = figSize;
-      ctx.font = `400 ${size}px ${VC_SANS}`;
+      ctx.font = `400 ${figSize}px ${face}`;
       ctx.fillStyle = pal.ink;
-      ctx.textAlign = oneLine ? 'right' : 'left';
-      ctx.fillText(fig, oneLine ? x + cellW - inset : x + inset, oneLine ? y + cellH / 2 + size * 0.36 : y + cellH - inset);
+      ctx.textAlign = stack ? 'left' : 'center';
+      ctx.fillText(fig, stack ? x + inset : x + cellW / 2, stack ? y + cellH - (roomy ? inset : cellH * 0.07) : y + cellH / 2 + figSize * 0.36);
       ctx.textAlign = 'left';
     }
   }
@@ -1597,23 +1867,45 @@ function vcCalendar(ctx, box, data, pal, useR, u, micro, today) {
 /** Vision's month card: the month's total, its calendar, and the facts. `d`: monthCardData + { rules, name, scope,
  *  useR, today }. */
 function drawVisionMonthCard(canvas, d, o) {
-  const pal = vcPalette(o.skin, o.settings);
+  if ((o.finish === 'monopo' || o.finish === 'studio') && typeof drawEditorialCard === 'function') {
+    const useR = !!d.useR, t = d.totals, total = useR ? t.r : t.pnl;
+    const known = total !== null && Number.isFinite(total);
+    const out = !t.trades || !known ? 'even' : useR ? (total > 0 ? 'win' : total < 0 ? 'loss' : 'even') : vcOutcome(total);
+    drawEditorialCard(canvas, {
+      kicker: `VISION · ${String(d.name || '').toUpperCase()}`,
+      right: [d.scope, String(d.year || '')].filter(Boolean).join(' · '),
+      badge: !t.trades ? tx('No trades') : !known ? tx('No R yet') : tx(out === 'win' ? 'Green month' : out === 'loss' ? 'Red month' : 'Flat month'),
+      hero: t.trades && known ? (useR ? vcSignedR(total) : vcSignedMoney(total)) : '—',
+      sub: `${t.trades} ${tx(t.trades === 1 ? 'trade' : 'trades')}`,
+      isWin: out !== 'loss',
+      facts: o.w === o.h ? [] : vcMonthFacts(d, d.rules, useR), // as the theme's card: a square one keeps the room for the days
+      middle: (ctx, b, k) => vcCalendar(ctx, b, d, k.pal, useR, k.u, k.micro, d.today || isoDay(new Date())),
+    }, o);
+    return;
+  }
+  const pal = vcPalette(o.skin, o.settings, o);
   const useR = !!d.useR;
   const t = d.totals;
   const total = useR ? t.r : t.pnl;
   const known = total !== null && Number.isFinite(total);
   const outcome = !t.trades || !known ? 'even' : useR ? (total > 0 ? 'win' : total < 0 ? 'loss' : 'even') : vcOutcome(total);
   const wide = o.w / o.h > 1.4;
+  const tag = t.trades ? `${t.trades} ${tx(t.trades === 1 ? 'trade' : 'trades')}` : '';
   vcHeroCard(canvas, o, {
-    pal, tone: pal[VC_TONE[outcome]],
+    pal, tone: pal[VC_TONE[outcome]], outcome,
     right: [d.scope, String(d.year)].filter(Boolean).join(' · '),
     eyebrow: d.name,
-    tag: t.trades ? `${t.trades} ${tx(t.trades === 1 ? 'trade' : 'trades')}` : '',
+    file: [d.name, d.year],
+    tag, more: tag,
+    calendar: { data: d, useR, today: d.today || isoDay(new Date()) },
     hero: t.trades ? (known ? (useR ? vcSignedR(total) : vcSignedMoney(total)) : '—') : '',
-    word: t.trades ? tx(VC_WORD[outcome]) : tx('No trades'),
+    word: !t.trades ? tx('No trades') : known ? tx(VC_WORD[outcome]) : tx('No R yet'),
+    wordNote: t.trades && !known ? tx('add a stop to your trades') : '',
     facts: vcMonthFacts(d, d.rules, useR),
     limit: !wide && o.h / o.w < 1.1 ? 0 : 2, // the calendar already shows the best and worst day; a square card keeps the room for it
     sideMiddle: true,
+    share: 0.58, // a wide card gives the calendar more than half, so every day's figure fits
+    heroMax: o.h === o.w ? 15 : 0, // and a square one gives its days the height
     middleMax: o.h,
     middle: (ctx, box, k) => vcCalendar(ctx, box, d, pal, useR, k.u, k.micro, d.today || isoDay(new Date())),
   });
@@ -1646,7 +1938,7 @@ function vcProfileFacts(st, x, on, useR) {
   if (x.rules && x.rules.total) out.push(['Rules kept', `${x.rules.kept} / ${x.rules.total}`]);
   if (on.winRate && st.trades) out.push(['Win rate', `${Math.round(st.winRate)}%`]);
   if (on.profitFactor && st.profitFactor !== null && Number.isFinite(st.profitFactor)) out.push(['Profit factor', st.profitFactor.toFixed(2)]);
-  if (on.trades) out.push(['Trades', String(st.trades)]);
+  if (on.trades) out.push(['Trades', Number(st.trades).toLocaleString('en-US')]);
   if (on.avgR && st.avgR !== null) out.push(['Avg R', vcSignedR(st.avgR)]);
   if (!useR && on.drawdown && st.maxDrawdown > 0) out.push(['Max drawdown', money(st.maxDrawdown)]);
   if (!useR && on.payouts && x.paid > 0) out.push(['Payouts', money(x.paid)]);
@@ -1657,71 +1949,95 @@ function vcProfileFacts(st, x, on, useR) {
 /** The profile card's middle: your line (up to three lines) and your socials as micro label + handle. */
 function vcProfileAbout(ctx, box, d, pal, u, micro) {
   let y = box.y;
-  const bottom = box.y + box.h;
+  const bottom = box.y + box.h, face = pal.face || VC_SANS;
   ctx.textAlign = 'left';
   if (d.bio) {
-    const size = Math.round(u * 3.1);
-    const lh = size * 1.38;
-    ctx.font = `400 ${size}px ${VC_SANS}`;
-    const lines = [];
-    let line = '';
-    for (const w of d.bio.split(/\s+/)) {
-      const t = line ? `${line} ${w}` : w;
-      if (ctx.measureText(t).width > box.w && line) { lines.push(line); line = w; } else line = t;
-    }
-    if (line) lines.push(line);
-    const room = Math.max(0, Math.min(3, Math.floor((bottom - y - (d.socials.length ? micro * 3 : 0)) / lh)));
+    const sizeB = Math.max(micro, Math.round(u * 3.1));
+    const lh = sizeB * 1.3;
+    ctx.font = `400 ${sizeB}px ${face}`;
+    const room = Math.max(0, Math.min(3, Math.floor((bottom - y - (d.socials.length ? micro * 2.6 : 0)) / lh)));
+    const lines = room ? vcWrap(ctx, d.bio, box.w, room) : [];
     ctx.fillStyle = pal.muted;
-    lines.slice(0, room).forEach((l, i) => {
-      const last = i === room - 1 && lines.length > room;
-      let text = last ? `${l}…` : l;
-      while (last && text.length > 2 && ctx.measureText(text).width > box.w) text = `${text.slice(0, -2)}…`;
-      ctx.fillText(text, box.x, y + size + i * lh, box.w);
-    });
-    y += Math.min(room, lines.length) * lh + micro * 1.6;
+    lines.forEach((text, i) => ctx.fillText(text, box.x, y + sizeB + i * lh));
+    y += lines.length * lh + micro * 1.1;
   }
-  // socials: one row, wrapping while there is room
-  let x = box.x;
-  const size = Math.round(micro * 1.25);
+  // socials: one row, wrapping while there is room; a long handle ends with an ellipsis
+  const size = Math.round(micro * 1.15);
+  const items = d.socials.slice(0, 6).map(([label, value]) => {
+    const lw = vcLabelWidth(ctx, label, micro) + micro * 0.9;
+    ctx.font = `400 ${size}px ${face}`;
+    const handle = vcClip(ctx, socialText(value), Math.max(micro * 3, box.w - lw));
+    return { label, handle, lw, w: lw + ctx.measureText(handle).width };
+  });
+  const space = micro * 1.8, rows = [];
+  for (const it of items) {
+    const row = rows[rows.length - 1];
+    if (row && row.w + space + it.w <= box.w) { row.list.push(it); row.w += space + it.w; } else rows.push({ list: [it], w: it.w });
+  }
   y += size;
-  for (const [label, value] of d.socials.slice(0, 6)) {
+  for (const [i, row] of rows.entries()) {
+    if (i) y += size * 1.7;
     if (y > bottom) break;
-    const handle = socialText(value);
-    ctx.font = `500 ${micro}px ${VC_MONO}`;
-    const lt = label.toUpperCase();
-    const lw = ctx.measureText(lt).width + micro * 0.14 * Math.max(0, lt.length - 1) + micro * 1.2;
-    ctx.font = `400 ${size}px ${VC_SANS}`;
-    const w = lw + ctx.measureText(handle).width + micro * 2.4;
-    if (x > box.x && x + w > box.x + box.w) { x = box.x; y += size * 1.9; if (y > bottom) break; }
-    vcLabel(ctx, label, x, y, micro, pal.muted, 'left', box.w);
-    ctx.font = `400 ${size}px ${VC_SANS}`;
-    ctx.fillStyle = pal.ink;
-    ctx.fillText(handle, x + lw, y, Math.max(micro, box.x + box.w - x - lw));
-    x += w;
+    let x = box.x;
+    for (const it of row.list) {
+      vcLabel(ctx, it.label, x, y, micro, pal.muted, 'left', box.w);
+      ctx.font = `400 ${size}px ${face}`;
+      ctx.fillStyle = pal.ink;
+      ctx.fillText(it.handle, x + it.lw, y);
+      x += it.w + space;
+    }
   }
+  return y; // where the words end
 }
 
 /** Vision's profile card: your picture and @name, the period's P&L big (R when money is hidden), your line and
  *  socials, then your numbers. `d`: { name, tag, avatar, period, st, totalR, rules, paid, funded, on, bio, socials, useR }. */
 function drawVisionProfileCard(canvas, d, o) {
-  const pal = vcPalette(o.skin, o.settings);
+  if ((o.finish === 'monopo' || o.finish === 'studio') && typeof drawEditorialCard === 'function') {
+    const useR = !!d.useR, st = d.st, total = useR ? d.totalR : st.net;
+    drawEditorialCard(canvas, {
+      kicker: `VISION · ${tx('Profile')}`,
+      right: tx(PERIODS[d.period] || 'All time'),
+      badge: `@${d.name || tx('Trader')}`,
+      hero: st.trades ? (useR ? vcSignedR(total) : vcSignedMoney(total)) : '—',
+      sub: d.bio || d.tag || '',
+      isWin: (total || 0) >= 0,
+      equity: d.equity || [],
+      facts: [['Trades', Number(st.trades || 0).toLocaleString('en-US')], ['Win rate', st.trades ? `${Math.round(st.winRate)}%` : '—'], ['PF', st.profitFactor !== null && Number.isFinite(st.profitFactor) ? st.profitFactor.toFixed(2) : '—']],
+    }, o);
+    return;
+  }
+  const pal = vcPalette(o.skin, o.settings, o);
   const useR = !!d.useR;
   const st = d.st;
   const total = useR ? d.totalR : st.net;
   const known = total !== null && Number.isFinite(total);
   const outcome = !st.trades || !known ? 'even' : useR ? (total > 0 ? 'win' : total < 0 ? 'loss' : 'even') : vcOutcome(total);
+  const wide = o.w / o.h > 1.4;
+  const line = d.on.pnl && known && d.equity && d.equity.length > 2 ? d.equity : null;
   vcHeroCard(canvas, { ...o, holder: '' }, {
-    pal, tone: pal[VC_TONE[outcome]],
+    pal, tone: pal[VC_TONE[outcome]], outcome,
+    about: { tag: d.tag, bio: d.bio, socials: d.socials },
+    curve: line ? { values: line, progress: 1 } : null,
     right: '',
     avatar: { img: d.avatar, initial: d.name },
     eyebrow: `@${d.name}`,
-    tag: d.tag,
+    file: [`@${d.name}`],
+    tag: wide ? '' : d.tag, // beside the name there is no room on a wide card: the line goes under the result
     hero: d.on.pnl && st.trades && known ? (useR ? vcSignedR(total) : vcSignedMoney(total)) : '',
     word: tx(PERIODS[d.period] || 'All time'),
     facts: vcProfileFacts(st, d, d.on, useR),
     // your line and socials need room: fewer facts when there is something to say
-    limit: d.bio || d.socials.length ? (o.w / o.h > 1.4 ? 6 : o.h > o.w ? 4 : 2) : undefined,
-    middle: d.bio || d.socials.length ? (ctx, box, k) => vcProfileAbout(ctx, box, d, pal, k.u, k.micro) : null,
+    limit: d.bio || d.socials.length ? (wide ? 6 : o.h > o.w ? 4 : 2) : undefined,
+    middleMin: line && !d.bio && !d.socials.length ? 16 : 0, // with nothing written, a row of numbers gives way for the line
+    middleMax: o.h * 0.5,
+    middle: d.bio || d.socials.length || line ? (ctx, box, k) => {
+      const about = wide && !d.bio && d.tag ? { ...d, bio: d.tag } : d;
+      const end = about.bio || about.socials.length ? vcProfileAbout(ctx, box, about, pal, k.u, k.micro) + k.u * 4 : box.y;
+      // your equity line for the period fills what your words leave
+      const room = box.y + box.h - end;
+      if (line && room > k.u * 7) vcSpark(ctx, { x: box.x, y: end, w: box.w, h: room }, line, pal, pal[VC_TONE[outcome]]);
+    } : null,
   });
 }
 
@@ -1755,22 +2071,40 @@ function vcReviewFacts(d) {
 /** The review card: the hero is rules kept ("5 / 6" with one accent word), then the day's own words, an equity line,
  *  and the facts. `d`: periodFacts + vcReviewFacts' fields + { title, label, words }. */
 function drawVisionReviewCard(canvas, d, o) {
-  const pal = vcPalette(o.skin, o.settings);
+  if ((o.finish === 'monopo' || o.finish === 'studio') && typeof drawEditorialCard === 'function') {
+    const r = d.rules || { kept: 0, total: 0, pct: null };
+    drawEditorialCard(canvas, {
+      kicker: `VISION · ${tx(d.label || 'Review')}`,
+      right: d.title || '',
+      badge: tx(r.total && r.pct >= 100 ? 'Clean review' : 'Review'),
+      hero: r.total ? `${r.kept} / ${r.total}` : (d.count ? `${Math.round(d.winRate)}%` : '—'),
+      sub: d.words || tx(r.total ? 'Rules kept' : 'Win rate'),
+      isWin: r.total ? r.pct >= 50 : (d.total || 0) >= 0,
+      equity: d.equity || [],
+      facts: [['Trades', String(d.count || 0)], ['Win rate', d.count ? `${Math.round(d.winRate)}%` : '—'], ['Net', d.useR ? (vcSignedR(d.total) || '—') : vcSignedMoney(d.total || 0)]],
+    }, o);
+    return;
+  }
+  const pal = vcPalette(o.skin, o.settings, o);
   const r = d.rules || { kept: 0, total: 0, pct: null };
   // no rule was ticked on these trades: the hero falls back to the win rate, so the card still says something
   const outcome = !r.total ? (d.useR ? (d.total > 0 ? 'win' : d.total < 0 ? 'loss' : 'even') : vcOutcome(d.total)) : r.pct >= 100 ? 'win' : r.pct < 50 ? 'loss' : 'even';
   const tone = pal[VC_TONE[outcome]];
   const word = !r.total ? tx(VC_WORD[outcome]) : r.pct >= 100 ? tx('clean') : r.pct < 50 ? tx('broken') : tx('mixed');
+  const tag = d.count ? `${d.count} ${tx(d.count === 1 ? 'trade' : 'trades')}` : '';
   vcHeroCard(canvas, o, {
-    pal, tone,
+    pal, tone, outcome,
     right: d.title,
     eyebrow: tx(d.label),
-    tag: d.count ? `${d.count} ${tx(d.count === 1 ? 'trade' : 'trades')}` : '',
+    file: [tx(d.label), String(d.title || '').split(' · ').pop()],
+    tag, more: tag,
+    curve: d.equity && d.equity.length >= 2 ? { values: d.equity, progress: 1 } : null,
     hero: r.total ? `${r.kept} / ${r.total}` : (d.count ? `${Math.round(d.winRate)}%` : ''),
     word: d.count ? word : tx('No trades'),
     wordNote: d.count ? tx(r.total ? 'rules kept' : 'win rate') : '',
     note: d.words || '',
     facts: d.count ? vcReviewFacts(d) : [],
+    middleMax: o.h * 0.42,
     middle: d.equity && d.equity.length >= 2 ? (ctx, b) => vcSpark(ctx, b, d.equity, pal, tone) : null,
   });
 }

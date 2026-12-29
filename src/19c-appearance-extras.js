@@ -1,28 +1,21 @@
-// ---------- Appearance, the rest of LiquidJournal's Colours / Custom / Money / Buttons / Cursor panels ----------
+// ---------- Appearance: the Colours / Custom / Money / Buttons / Cursor panels ----------
 // Cards that sit inside LiquidStyleModal's tabs (19b). Every choice is a plain setting, written with `set`, so undo, redo,
 // saved looks and Reset to default (the keys are in LOOK_KEYS and APPEARANCE_TABS) keep working.
 
 /** metallic accents shine (a sheen on buttons); matte ones are flat */
 const AP_METALLIC = [['Liquid blue', '#2b5cff'], ['Graphite', '#2c2e34'], ['Pearl', '#f1f1f4'], ['Silver', '#b9bec7'], ['Gold', '#d9a93a'], ['Bronze', '#9a6a38'], ['Copper', '#c4531f'], ['Ruby', '#a3153f'], ['Emerald', '#1f7a54'], ['Teal', '#1c6f86'], ['Ice', '#cfe0f2'], ['Rose', '#cf8a7a']];
 const AP_MATTE = [['White', '#f5f5f7'], ['Blue', '#1f3dff'], ['Cyan', '#12c4dc'], ['Ocean', '#0a84d6'], ['Slate', '#5f7192'], ['Aqua', '#12b5a6'], ['Green', '#12b878'], ['Lime', '#7ed321'], ['Amber', '#f5a30a'], ['Orange', '#fb7a12'], ['Red', '#ef4444']];
-/** the text tones for the dark themes (Midnight and Onyx) */
+/** the text tones for the dark themes (Midnight and the other dark ones) */
 const AP_TEXT_TONES = { white: ['White', '#ffffff'], ivory: ['Ivory', '#f3efe3'], ice: ['Ice', '#e3eeff'], soft: ['Soft', '#c9ccd3'] };
-/** The Vision themes with light text on dark surfaces (the text tones are for these): read from each theme's own scheme, so a new dark theme joins by itself. */
-const AP_DARK_THEMES = { includes: (id) => { const t = THEMES[id]; return !!t && !!t.liquid && t.scheme === 'dark'; } };
+/** The Vision themes currently resolving to light text on dark surfaces (the text tones are for these). */
+const AP_DARK_THEMES = { includes: (id, mode) => { const t = typeof effectiveTheme === 'function' ? effectiveTheme(id, mode) : THEMES[id]; return !!t && t.scheme === 'dark'; } };
 const isHex = (v) => /^#[0-9a-f]{6}$/i.test(String(v || ''));
 
 /** The text colour a look asks for on a dark theme, or '' to keep the theme's own. */
 function apTextColour(settings) {
-  if (!AP_DARK_THEMES.includes(settings.theme)) return '';
+  if (!AP_DARK_THEMES.includes(settings.theme, settings.colorMode)) return '';
   if (settings.textTone === 'custom' && isHex(settings.textCustom)) return settings.textCustom;
   return AP_TEXT_TONES[settings.textTone] ? AP_TEXT_TONES[settings.textTone][1] : '';
-}
-/** The colour of the fading lines between rows and sections: '' keeps the theme's. */
-function apLineColour(settings) {
-  if (settings.lineTone === 'text') return 'color-mix(in srgb, var(--tvj-text) 34%, transparent)';
-  if (settings.lineTone === 'accent') return 'color-mix(in srgb, var(--tvj-accent) 55%, transparent)';
-  if (settings.lineTone === 'custom' && isHex(settings.lineCustom)) return `color-mix(in srgb, ${settings.lineCustom} 70%, transparent)`;
-  return '';
 }
 
 /** Puts several settings in at once (one undo step), saves them and redraws. */
@@ -67,23 +60,122 @@ LiquidStyleModal.prototype.apAccent = function apAccent(card) {
 };
 
 LiquidStyleModal.prototype.apText = function apText(card) {
-  const s = this.plugin.settings, dark = AP_DARK_THEMES.includes(s.theme);
+  const s = this.plugin.settings;
   card.createDiv({ cls: 'tvj-ap-card-title', text: tx('Text') });
-  card.createDiv({ cls: 'tvj-ap-card-hint', text: tx(dark ? 'For the dark themes. Every tone is checked to stay easy to read.' : 'Text tones are for the dark themes; this theme keeps its own.') });
-  const grid = card.createDiv({ cls: `tvj-ap-choices${dark ? '' : ' is-off'}` });
+  card.createDiv({ cls: 'tvj-ap-card-hint', text: vbSay('Override primary text tone on any theme, or pick your own colour.', 'Đổi màu chữ chính trên mọi giao diện, hoặc tự chọn màu riêng.') });
+  const grid = card.createDiv({ cls: 'tvj-ap-choices' });
   const choice = (key, label, color) => {
-    const b = grid.createEl('button', { cls: `tvj-ap-choice${(s.textTone || 'theme') === key ? ' is-on' : ''}`, attr: { disabled: dark ? null : 'true' } });
+    const b = grid.createEl('button', { cls: `tvj-ap-choice${(s.textTone || 'theme') === key ? ' is-on' : ''}` });
     if (color) b.createSpan({ cls: 'tvj-ap-choice-aa', text: 'Aa', attr: { style: `color: ${color}` } });
     else b.createSpan({ cls: 'tvj-ap-choice-wheel' });
     b.createSpan({ text: tx(label) });
     return b;
   };
+  choice('theme', 'Theme', 'var(--tvj-text)').addEventListener('click', () => this.set({ textTone: 'theme', textCustom: '' }));
   for (const [key, [label, hex]] of Object.entries(AP_TEXT_TONES)) choice(key, label, hex).addEventListener('click', () => this.set({ textTone: key }));
   const own = choice('custom', 'Your own', null);
-  const input = own.createEl('input', { attr: { type: 'color', value: isHex(s.textCustom) ? s.textCustom : '#ffffff' } });
+  const input = own.createEl('input', { attr: { type: 'color', value: isHex(s.textCustom) ? s.textCustom : '#f5f5f7' } });
   input.addEventListener('click', (e) => e.stopPropagation());
   input.addEventListener('change', () => this.set({ textTone: 'custom', textCustom: input.value }));
   own.addEventListener('click', () => input.click());
+};
+
+/** Vast Surface customizer: secondary accent, canvas BG, card surface, muted text, border line — all with 1-click reset. */
+LiquidStyleModal.prototype.apSurfaces = function apSurfaces(card) {
+  const s = this.plugin.settings;
+  const css = window.getComputedStyle(document.body);
+  card.createDiv({ cls: 'tvj-ap-card-title', text: vbSay('Surfaces & Accents', 'Bề mặt & Điểm nhấn') });
+  card.createDiv({ cls: 'tvj-ap-card-hint', text: vbSay('Customize canvas, cards, secondary accent, muted labels and hairline borders.', 'Tùy chỉnh nền, thẻ, màu nhấn phụ, chữ mờ và đường viền.') });
+  const list = card.createDiv({ cls: 'tvj-ap-money is-three is-vision' });
+  const rows = [
+    [vbSay('Canvas BG', 'Nền trang'), vbSay('Page background', 'Màu nền chính'), '--tvj-bg', 'bgCustom', '#101012'],
+    [vbSay('Card fill', 'Màu thẻ'), vbSay('Panels & tiles', 'Khung và thẻ'), '--tvj-card', 'cardCustom', '#1d1d1f'],
+    [vbSay('Accent 2', 'Màu nhấn phụ'), vbSay('Secondary highlight', 'Điểm nhấn phụ'), '--tvj-accent', 'accent2', '#2997ff'],
+    [vbSay('Muted text', 'Chữ phụ'), vbSay('Subtitles & labels', 'Nhãn & mô tả'), '--tvj-muted', 'mutedCustom', '#86868b'],
+    [vbSay('Border line', 'Đường viền'), vbSay('Card & row dividers', 'Đường kẻ thẻ'), '--tvj-border', 'lineCustom', '#333336'],
+  ];
+  for (const [label, hint, v, key, fallback] of rows) {
+    const val = isHex(s[key]) ? s[key] : shownHex((css.getPropertyValue(v) || '').trim() || fallback, fallback);
+    const tile = list.createEl('label', { cls: `tvj-ap-money-swatch${isHex(s[key]) ? ' is-custom' : ''}`, attr: { style: `--chip: ${val}; --on-chip: ${swatchInk(val)}` } });
+    tile.createSpan({ cls: 'tvj-ap-money-dot', attr: { 'aria-hidden': 'true' } });
+    const meta = tile.createDiv({ cls: 'tvj-ap-money-meta' });
+    meta.createDiv({ cls: 'tvj-ap-money-label', text: label });
+    meta.createDiv({ cls: 'tvj-muted tvj-ap-choice-hint', text: hint });
+    tile.createDiv({ cls: 'tvj-ap-money-hex', text: isHex(s[key]) ? val.toUpperCase() : tx('Theme') });
+    const input = tile.createEl('input', { attr: { type: 'color', value: /^#[0-9a-f]{6}$/i.test(val) ? val.toLowerCase() : fallback } });
+    input.addEventListener('change', () => {
+      const patch = { [key]: input.value };
+      if (key === 'lineCustom') patch.lineTone = 'custom';
+      this.set(patch);
+    });
+  }
+  const hasAny = isHex(s.bgCustom) || isHex(s.cardCustom) || isHex(s.accent2) || isHex(s.mutedCustom) || isHex(s.lineCustom);
+  card.createEl('button', { cls: `tvj-ap-pill${!hasAny ? ' is-on' : ''}`, text: vbSay('Reset surfaces to theme', 'Đặt lại theo giao diện') })
+    .addEventListener('click', () => this.set({ bgCustom: '', cardCustom: '', accent2: '', mutedCustom: '', lineTone: 'theme', lineCustom: '' }));
+};
+
+/** Curated P&L colour pairs + P&L tint toggle */
+const AP_PNL_PAIRS = [
+  ['Emerald / Crimson', 'Ngọc / Đỏ thẫm', '#10b981', '#ef4444'],
+  ['Cyan / Coral', 'Xanh lơ / San hô', '#06b6d4', '#ff6b6b'],
+  ['Cobalt / Amber', 'Lam / Hổ phách', '#3b82f6', '#f59e0b'],
+  ['Mint / Rose', 'Bạc hà / Hồng', '#34d399', '#f43f5e'],
+  ['Teal / Orange', 'Mòng két / Cam', '#14b8a6', '#f97316'],
+  ['Mono Ink', 'Đơn sắc', '#e5e5e7', '#86868b'],
+];
+LiquidStyleModal.prototype.apPnlPresets = function apPnlPresets(card) {
+  const s = this.plugin.settings;
+  card.createDiv({ cls: 'tvj-ap-card-title', text: vbSay('Quick P&L pairs', 'Cặp màu P&L nhanh') });
+  card.createDiv({ cls: 'tvj-ap-card-hint', text: vbSay('One-click profit and loss palettes. Works on every theme and Share Card.', 'Đổi nhanh màu lời/lỗ trên mọi giao diện và Thẻ chia sẻ.') });
+  const grid = card.createDiv({ cls: 'tvj-ap-pairgrid' });
+  for (const [en, vi, up, down] of AP_PNL_PAIRS) {
+    const on = String(s.winColour || '').toLowerCase() === up && String(s.lossColour || '').toLowerCase() === down;
+    const b = grid.createEl('button', { cls: `tvj-ap-pairbtn${on ? ' is-on' : ''}` });
+    const dots = b.createSpan({ cls: 'tvj-ap-pairdots' });
+    dots.createSpan({ attr: { style: `background:${up}` } });
+    dots.createSpan({ attr: { style: `background:${down}` } });
+    b.createSpan({ text: vbSay(en, vi) });
+    b.addEventListener('click', () => this.set({ winColour: up, lossColour: down, pair: 'auto' }));
+  }
+  const row = card.createDiv({ cls: 'tvj-ap-card-headrow tvj-ap-match' });
+  const words = row.createDiv();
+  words.createDiv({ cls: 'tvj-ap-card-title', text: vbSay('P&L tint on cards', 'Phủ màu P&L lên thẻ') });
+  words.createDiv({ cls: 'tvj-ap-card-hint', text: vbSay('Add a subtle win or loss colour wash to trade rows and tiles.', 'Phủ nhẹ màu thắng/thua lên dòng và thẻ lệnh.') });
+  const t = row.createEl('button', { cls: `tvj-ap-toggle${s.pnlTint ? ' is-on' : ''}`, attr: { role: 'switch', 'aria-checked': String(!!s.pnlTint) } });
+  t.createSpan({ cls: 'tvj-ap-toggle-knob' });
+  t.addEventListener('click', () => this.set({ pnlTint: !s.pnlTint }));
+};
+
+/** Font UI scale selector */
+LiquidStyleModal.prototype.apScale = function apScale(card) {
+  const s = this.plugin.settings, now = String(s.uiScale || '100');
+  card.createDiv({ cls: 'tvj-ap-card-title', text: vbSay('UI Scale', 'Tỷ lệ giao diện') });
+  card.createDiv({ cls: 'tvj-ap-card-hint', text: vbSay('Make text and spacing slightly tighter or larger across every screen.', 'Thu gọn hoặc phóng to nhẹ chữ và khoảng cách trên mọi màn hình.') });
+  const row = card.createDiv({ cls: 'tvj-ap-segrow' });
+  for (const v of ['92', '100', '108', '114']) {
+    row.createEl('button', { cls: `tvj-ap-pill${now === v ? ' is-on' : ''}`, text: `${v}%` })
+      .addEventListener('click', () => this.set({ uiScale: v }));
+  }
+};
+
+/** Vast Layout & Feel controls: Corner radius, Border weight, Density, Button style, Motion */
+LiquidStyleModal.prototype.apLayout = function apLayout(card) {
+  const s = this.plugin.settings;
+  const seg = (titleEn, titleVi, hintEn, hintVi, key, opts, cur) => {
+    const grp = card.createDiv({ cls: 'tvj-ap-lgrp' });
+    grp.createDiv({ cls: 'tvj-ap-card-title', text: vbSay(titleEn, titleVi) });
+    if (hintEn) grp.createDiv({ cls: 'tvj-ap-card-hint', text: vbSay(hintEn, hintVi) });
+    const row = grp.createDiv({ cls: 'tvj-ap-segrow' });
+    for (const [val, en, vi] of opts) {
+      row.createEl('button', { cls: `tvj-ap-pill${cur === val ? ' is-on' : ''}`, text: vbSay(en, vi) })
+        .addEventListener('click', () => this.set({ [key]: val }));
+    }
+  };
+  seg('Corner radius', 'Bo góc', 'Rounding of every card, tile, dialog and button, in Wrapped too.', 'Độ bo góc của mọi thẻ, ô, hộp thoại và nút, cả trong Wrapped.', 'radiusCustom', [['theme', 'Theme', 'Mặc định'], ['0', '0px', '0px'], ['8', '8px', '8px'], ['16', '16px', '16px'], ['24', '24px', '24px'], ['28', '28px', '28px']], s.radiusCustom || 'theme');
+  seg('Border weight', 'Độ dày viền', 'Hairline precision or bold outlined frames.', 'Đường viền mảnh hoặc đậm rõ.', 'borderCustom', [['theme', 'Theme', 'Mặc định'], ['none', 'None', 'Không'], ['1', '1px', '1px'], ['1.5', '1.5px', '1.5px'], ['2', '2px', '2px']], s.borderCustom || 'theme');
+  seg('Density', 'Mật độ', 'Control padding and breathing room on tables and cards.', 'Điều chỉnh khoảng đệm của bảng và thẻ.', 'densityCustom', [['theme', 'Theme', 'Mặc định'], ['compact', 'Compact', 'Gọn'], ['comfortable', 'Standard', 'Chuẩn'], ['airy', 'Airy', 'Thoáng']], s.densityCustom || 'theme');
+  seg('Buttons', 'Nút bấm', 'Switch button fill style globally.', 'Đổi kiểu nút trên toàn ứng dụng.', 'buttonStyle', [['glass', 'Glass', 'Kính'], ['solid', 'Solid', 'Đặc'], ['outline', 'Outline', 'Viền']], s.buttonStyle || 'glass');
+  seg('Motion', 'Chuyển động', 'Tune transition and animation intensity.', 'Điều chỉnh mức độ chuyển cảnh.', 'motionStyle', [['theme', 'Theme', 'Mặc định'], ['full', 'Full', 'Đầy đủ'], ['subtle', 'Subtle', 'Nhẹ'], ['off', 'Off', 'Tắt']], s.motionStyle || 'theme');
 };
 
 LiquidStyleModal.prototype.apLines = function apLines(card) {
@@ -112,16 +204,68 @@ function applyAppearanceExtras(settings, plugin) {
   const body = document.body;
   if (!body || !body.setAttribute) return;
   body.setAttribute('data-tvj-glass', ['clear', 'frosted', 'solid'].includes(settings.glassStyle) ? settings.glassStyle : 'glass');
-  for (const [key, def] of Object.entries(AP_CHIP_DEFAULTS)) body.style.setProperty(`--tvj-chip-${key}`, chipColour(settings, key));
+  for (const key of Object.keys(AP_CHIP_DEFAULTS)) body.style.setProperty(`--tvj-chip-${key}`, chipColour(settings, key));
   body.classList.toggle('tvj-chips-plain', !chipsOn(settings, 'breakdown'));
-  // Vision uses one unified button language and native OS cursor
-  body.setAttribute('data-tvj-btn', 'glass');
+  body.setAttribute('data-tvj-btn', ['solid', 'outline'].includes(settings.buttonStyle) ? settings.buttonStyle : 'glass');
   stopCursor();
   applyCurrency(settings);
   MONEY_FX.breakEven = Number(settings.breakEven) > 0 ? Number(settings.breakEven) : 0;
-  for (const [key, v] of [['winColour', '--tvj-up'], ['lossColour', '--tvj-down'], ['evenColour', '--tvj-even']]) { if (isHex(settings[key])) body.style.setProperty(v, settings[key]); else if (v === '--tvj-even') body.style.removeProperty(v); }
+
+  // Custom P&L colours — drive Vision AND every native vibe screen!
+  // (a theme with its own pair keeps it where you set no colour: removing it here would wipe what applyStyle just wrote)
+  let anyPnl = false;
+  const money = hasMoneyPair(settings) ? moneyColours(settings) : null;
+  for (const [key, v, tone] of [['winColour', '--tvj-up', 'up'], ['lossColour', '--tvj-down', 'down'], ['evenColour', '--tvj-even', 'even']]) {
+    if (isHex(settings[key])) anyPnl = true;
+    const colour = money ? money[tone] : isHex(settings[key]) ? settings[key] : null;
+    if (colour) body.style.setProperty(v, colour);
+    else body.style.removeProperty(v);
+  }
+  if (anyPnl) body.setAttribute('data-tvj-custom-pnl', '1'); else body.removeAttribute('data-tvj-custom-pnl');
+  if (settings.pnlTint) body.setAttribute('data-tvj-pnl-tint', '1'); else body.removeAttribute('data-tvj-pnl-tint');
+
+  // Vast Surface, Accent 2, Text & Line overrides
+  const setOpt = (key, cssVar, attr) => {
+    if (isHex(settings[key])) { body.style.setProperty(cssVar, settings[key]); if (attr) body.setAttribute(attr, '1'); }
+    else { body.style.removeProperty(cssVar); if (attr) body.removeAttribute(attr); }
+  };
+  setOpt('accent2', '--tvj-accent-2', 'data-tvj-has-accent2');
+  setOpt('bgCustom', '--tvj-custom-bg', 'data-tvj-has-bg');
+  setOpt('cardCustom', '--tvj-custom-card', 'data-tvj-has-card');
+  setOpt('mutedCustom', '--tvj-custom-muted', 'data-tvj-has-muted');
+  if (settings.textTone === 'custom' && isHex(settings.textCustom)) {
+    body.style.setProperty('--tvj-custom-text', settings.textCustom); body.setAttribute('data-tvj-has-text', '1');
+  } else if (AP_TEXT_TONES[settings.textTone] && !AP_DARK_THEMES.includes(settings.theme, settings.colorMode)) {
+    body.style.setProperty('--tvj-custom-text', AP_TEXT_TONES[settings.textTone][1]); body.setAttribute('data-tvj-has-text', '1');
+  } else {
+    body.style.removeProperty('--tvj-custom-text'); body.removeAttribute('data-tvj-has-text');
+  }
+  if (settings.lineTone === 'custom' && isHex(settings.lineCustom)) {
+    body.style.setProperty('--tvj-custom-line', settings.lineCustom); body.setAttribute('data-tvj-has-line', '1');
+  } else {
+    body.style.removeProperty('--tvj-custom-line'); body.removeAttribute('data-tvj-has-line');
+  }
+
+  // Geometry, density, scale & motion
+  const radMap = { '0': '0px', '8': '8px', '16': '16px', '24': '24px', '28': '28px' };
+  if (radMap[settings.radiusCustom]) { body.style.setProperty('--tvj-custom-radius', radMap[settings.radiusCustom]); body.setAttribute('data-tvj-radius', settings.radiusCustom); }
+  else { body.style.removeProperty('--tvj-custom-radius'); body.removeAttribute('data-tvj-radius'); }
+  applyShape(settings, body);
+
+  const lineMap = { none: '0px', '1': '1px', '1.5': '1.5px', '2': '2px' };
+  if (lineMap[settings.borderCustom]) { body.style.setProperty('--tvj-custom-border-w', lineMap[settings.borderCustom]); body.setAttribute('data-tvj-border-w', settings.borderCustom); }
+  else { body.style.removeProperty('--tvj-custom-border-w'); body.removeAttribute('data-tvj-border-w'); }
+
+  if (['compact', 'comfortable', 'airy'].includes(settings.densityCustom)) body.setAttribute('data-tvj-density', settings.densityCustom);
+  else body.removeAttribute('data-tvj-density');
+
+  if (['92', '108', '114'].includes(String(settings.uiScale))) { body.style.setProperty('--tvj-ui-scale', `${Number(settings.uiScale) / 100}`); body.setAttribute('data-tvj-scale', String(settings.uiScale)); }
+  else { body.style.removeProperty('--tvj-ui-scale'); body.removeAttribute('data-tvj-scale'); }
+
+  if (['full', 'subtle', 'off'].includes(settings.motionStyle)) body.setAttribute('data-tvj-motion', settings.motionStyle);
+  else body.removeAttribute('data-tvj-motion');
+
   body.setAttribute('data-tvj-finish', settings.accentFinish === 'matte' ? 'matte' : 'metallic');
-  if (!['volt', 'archive'].includes(neoSchemeOf(settings))) body.style.removeProperty('--tvj-hairline');
 }
 
 // ---------- Custom → Glass ----------
@@ -154,7 +298,6 @@ function tradeKind(t) {
   if (!Number.isFinite(d) || d <= 0) return '';
   return d <= 20 * 60 ? 'scalp' : d < 24 * 3600 ? 'day' : 'swing';
 }
-const settingsNow = () => { const p = typeof app !== 'undefined' && app.plugins && app.plugins.plugins && app.plugins.plugins['truevision-journal']; return (p && p.settings) || {}; };
 /** whether a chip group shows: 'breakdown', 'type' or 'target' */
 const chipsOn = (settings, key) => { const on = settings.chipsOn || {}; return key === 'target' ? on.target !== false : on[key] !== false; };
 const chipColour = (settings, key) => (isHex((settings.chipColors || {})[key]) ? settings.chipColors[key] : AP_CHIP_DEFAULTS[key]);
@@ -221,7 +364,7 @@ async function refreshFxRates(plugin, force) {
     s.fxRates = { date: today, rates };
     await plugin.saveData(s);
     return true;
-  } catch (e) { return false; }
+  } catch { return false; }
 }
 
 LiquidStyleModal.prototype.apCurrency = function apCurrency(card) {
@@ -297,7 +440,7 @@ LiquidStyleModal.prototype.apMoneyColours = function apMoneyColours(card) {
   }
   const hasCustom = isHex(s.winColour) || isHex(s.lossColour) || isHex(s.evenColour);
   const actions = card.createDiv({ cls: 'tvj-ap-money-actions' });
-  actions.createEl('button', { cls: `tvj-ap-pill${!hasCustom ? ' is-on' : ''}`, text: tx('Use Ink-Up default') }).addEventListener('click', () => this.set({ pair: 'auto', winColour: '', lossColour: '', evenColour: '' }));
+  actions.createEl('button', { cls: `tvj-ap-pill${!hasCustom ? ' is-on' : ''}`, text: tx("Use the theme's colours") }).addEventListener('click', () => this.set({ pair: 'auto', winColour: '', lossColour: '', evenColour: '' }));
   const row = card.createDiv({ cls: 'tvj-ap-card-headrow tvj-ap-match' });
   const words = row.createDiv();
   words.createDiv({ cls: 'tvj-ap-card-title', text: tx('Allow matching colours') });
@@ -320,7 +463,7 @@ LiquidStyleModal.prototype.apGuardrails = function apGuardrails(card) {
   t.createSpan({ cls: 'tvj-ap-toggle-knob' });
   t.addEventListener('click', async () => { r.on = !r.on; await this.plugin.saveData(s); this.keepScroll(() => this.render()); });
   const mode = this.guardMode || (r.dailyLoss && !r.streak ? 'loss' : 'streak');
-  vkSwitch(card, [['streak', 'Losses in a row'], ['loss', 'Daily loss limit']].map(([id, label]) => [id, tx(label)]), mode, (id) => { this.guardMode = id; this.keepScroll(() => this.render()); }, { role: 'tablist', cls: 'tvj-ap-sub-seg', classic: 'tvj-ap-sub-seg' });
+  vkSwitch(card, [['streak', 'Losses in a row'], ['loss', 'Daily loss limit']].map(([id, label]) => [id, tx(label)]), mode, (id) => { this.guardMode = id; this.keepScroll(() => this.render()); }, { role: 'tablist', cls: 'tvj-ap-sub-seg' });
   const line = card.createDiv({ cls: 'tvj-ap-card-headrow' });
   line.createDiv({ cls: 'tvj-ap-card-hint', text: tx(mode === 'streak' ? 'Break after this many losses in a row (0 = off).' : 'Type your daily loss limit. It is saved as a minus.') });
   const field = line.createDiv({ cls: 'tvj-ap-amount' });
@@ -367,27 +510,4 @@ LiquidStyleModal.prototype.apCursor = function apCursor(card) {
 };
 
 let AP_CURSOR = null;
-/** Starts, changes or stops the pointer halo. */
-function syncCursor(settings, plugin) {
-  const want = ['ring', 'dot', 'glow'].includes(settings.cursorStyle) && lookOf(settings) === 'liquid'
-    && !document.body.classList.contains('is-mobile') && !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  if (!want) { stopCursor(); return; }
-  if (!AP_CURSOR) {
-    const el = document.body.createDiv({ cls: 'tvj-cursor' });
-    const state = { el, x: -100, y: -100, tx: -100, ty: -100, frame: 0 };
-    const move = (e) => { state.tx = e.clientX; state.ty = e.clientY; if (!state.frame) state.frame = requestAnimationFrame(tick); };
-    const tick = () => {
-      state.x += (state.tx - state.x) * 0.22; state.y += (state.ty - state.y) * 0.22;
-      el.style.transform = `translate3d(${state.x}px, ${state.y}px, 0)`;
-      state.frame = Math.abs(state.tx - state.x) + Math.abs(state.ty - state.y) > 0.5 ? requestAnimationFrame(tick) : 0;
-    };
-    const over = (e) => el.toggleClass('is-hot', !!(e.target && e.target.closest && e.target.closest('button, a, [role="button"], select, input')));
-    document.addEventListener('mousemove', move, { passive: true });
-    document.addEventListener('mouseover', over, { passive: true });
-    state.off = () => { document.removeEventListener('mousemove', move); document.removeEventListener('mouseover', over); if (state.frame) cancelAnimationFrame(state.frame); el.remove(); };
-    AP_CURSOR = state;
-    if (plugin && plugin.register) plugin.register(() => stopCursor());
-  }
-  AP_CURSOR.el.setAttribute('data-style', settings.cursorStyle);
-}
 function stopCursor() { if (AP_CURSOR) { AP_CURSOR.off(); AP_CURSOR = null; } }

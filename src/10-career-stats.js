@@ -1,16 +1,5 @@
 // ---------- career stats: balance, payouts and the profile stat sheet ----------
 
-/** Accounts a scope covers: every known account (but Demo ones), one account, or a group's accounts. */
-function scopeAccounts(scope, allAccounts, groups) {
-  if (scope.startsWith('account:')) return [scope.slice(8)];
-  if (scope.startsWith('group:')) {
-    const g = groups.find((x) => x.name === scope.slice(6));
-    return g ? g.accounts : [];
-  }
-  const demo = demoAccountsNow(), gone = scope === 'active' ? breachedAccountsNow() : new Set();
-  return allAccounts.filter((a) => !demo.has(a) && !gone.has(a));
-}
-
 /** Balance = starting balance + net P&L of the account's trades - payouts taken out. Null when no start is set. */
 /** An account's trades, oldest first. A screen asks for the same account's trades many times in one draw (every card,
  *  picker row and badge), so the trades are sorted into accounts once per list of trades and kept with that list.
@@ -31,9 +20,14 @@ function accountTrades(trades, name) {
 function accountBalance(name, trades, accountInfo, payouts) {
   const start = accountInfo && accountInfo[name] ? Number(accountInfo[name].start) : NaN;
   if (!Number.isFinite(start)) return null;
-  const net = sum(accountTrades(trades, name).map(netPnl));
+  const net = sumPnl(accountTrades(trades, name));
   const paid = sum((payouts || []).filter((p) => p.account === name).map((p) => p.amount));
-  return { start, net, paid, balance: start + net - paid };
+  return { start, net, paid, balance: toCent(start + net - paid) };
+}
+/** The balance and the P&L an Accounts screen shows. With challenge rules (ch) the balance follows the firm's payout rules; the P&L
+ *  is always what the trades earned, so a payout does not lower it. Null without a starting balance. */
+function accountFigures(name, trades, accountInfo, payouts, ch) {
+  return ch ? { balance: ch.balance, net: sumPnl(accountTrades(trades, name)) } : accountBalance(name, trades, accountInfo, payouts);
 }
 
 /** The numbers on the lobby's stat sheet, for the accounts in scope. `trades` are already filtered to the scope. */
@@ -53,20 +47,32 @@ function accountStatus(name, trades, accountInfo) {
   const hasLimit = Number.isFinite(maxLoss) && maxLoss > 0;
   let net = 0, breachedOn = '';
   for (const t of accountTrades(trades, name)) {
-    net += netPnl(t);
+    net = toCent(net + netPnl(t));
     if (hasLimit && !breachedOn && net <= -maxLoss) breachedOn = t.date;
   }
   // an account with challenge rules is also breached by them (trailing max loss, a daily limit that fails it)
   const challenge = info.rules ? challengeStatus(name, trades, accountInfo) : null;
   if (challenge && challenge.breachedOn && (!breachedOn || challenge.breachedOn < breachedOn)) breachedOn = challenge.breachedOn;
   const manual = typeof info.blown === 'string' && info.blown ? info.blown : '';
+  const passed = typeof info.passed === 'string' && info.passed ? info.passed : '';
+  // if an account was marked passed, an automatic recalculation never turns it into breached: passed wins with a warning
+  const passedBreach = !manual && !!passed && !!breachedOn;
+  const passedWarningReason = passedBreach ? ((challenge && challenge.breachedOn === breachedOn && challenge.reason) || 'hit the max loss') : '';
   return {
-    blown: !!(manual || breachedOn),
-    blownOn: manual || breachedOn,
-    auto: !manual && !!breachedOn,
+    blown: !!(manual || (!passed && breachedOn)),
+    blownOn: manual || (!passed ? breachedOn : ''),
+    auto: !manual && !passed && !!breachedOn,
     maxLoss: challenge && challenge.maxLoss ? challenge.maxLoss : hasLimit ? maxLoss : null,
     room: challenge && challenge.maxLoss ? Math.max(0, challenge.room) : hasLimit ? Math.max(0, maxLoss + net) : null,
-    passed: typeof info.passed === 'string' && info.passed ? info.passed : '',
+    passed,
+    passedWarning: passedBreach ? breachedOn : '',
+    passedWarningReason,
   };
+}
+
+/** Warning shown when an account marked passed would count as breached under current rules or trades. */
+function passedBreachWarning(st) {
+  if (!st || !st.passedWarning) return '';
+  return `${tx('Kept as passed — current rules would count this account as breached on')} ${st.passedWarning} (${tx(st.passedWarningReason || 'hit the max loss')}).`;
 }
 

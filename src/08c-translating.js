@@ -27,10 +27,10 @@ function pressOnKey(el) {
  *  most screens need (Balance = Số dư, More = Thêm, Volume = Số lệnh đã ghi); txIn(place, text) the one for that
  *  place. What it returns is not an English key, so the page translator leaves it as it is. */
 const VI_IN = {
-  gym: { Balance: 'Cân bằng' }, // the gym card design
   activity: { More: 'Nhiều' }, // the activity map's "Less … More"
   music: { Volume: 'Âm lượng' }, // the music card's loudness
   tab: { Trades: 'Lệnh' }, // the Journal tab's title
+  cert: { Firm: 'Quỹ' }, // a certificate's facts: a prop firm, not a company
 };
 const txIn = (place, text) => (LANG === 'vi' && VI_IN[place] && Object.prototype.hasOwnProperty.call(VI_IN[place], text) ? VI_IN[place][text] : tx(text));
 
@@ -77,7 +77,6 @@ function keepLocalized(el) {
 }
 
 const notify = (message) => new Notice(tx(message));
-const ask = (message) => window.confirm(tx(message));
 
 /** A title that can lean on one word in the italic accent face, the way a magazine does. The italic marks the one
  *  word a view is about: your name or your account's, a trade's direction, a day's month, or the thing you are making

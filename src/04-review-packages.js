@@ -42,7 +42,7 @@ function zipFiles(files) {
   }
   const centralSize = central.reduce((n, c) => n + c.length, 0);
   const end = header(22, (v) => {
-    v.setUint32(0, 0x06054b50, true); v.setUint16(8, files.length, true); v.setUint16(10, files.length, true);
+    v.setUint32(0, 0x06054b50, true); v.setUint16(8, Math.min(files.length, 65535), true); v.setUint16(10, Math.min(files.length, 65535), true); // more than a zip can count: unzipFiles goes by the list itself
     v.setUint32(12, centralSize, true); v.setUint32(16, offset, true);
   });
   const out = new Uint8Array(offset + centralSize + end.length);
@@ -58,13 +58,13 @@ async function unzipFiles(buffer) {
   let end = -1;
   for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 66000); i--) if (v.getUint32(i, true) === 0x06054b50) { end = i; break; }
   if (end < 0) throw new Error('not a zip file');
-  const count = v.getUint16(end + 10, true);
   let at = v.getUint32(end + 16, true);
   const dec = new TextDecoder();
   const out = [];
-  for (let n = 0; n < count; n++) {
-    if (v.getUint32(at, true) !== 0x02014b50) throw new Error('damaged zip file');
-    const method = v.getUint16(at + 10, true), size = v.getUint32(at + 20, true);
+  const last = at + v.getUint32(end + 12, true);
+  while (at < last) {
+    if (last > end || v.getUint32(at, true) !== 0x02014b50) throw new Error('damaged zip file');
+    const method = v.getUint16(at + 10, true), crc = v.getUint32(at + 16, true), size = v.getUint32(at + 20, true);
     const nameLen = v.getUint16(at + 28, true), extraLen = v.getUint16(at + 30, true), commentLen = v.getUint16(at + 32, true);
     const local = v.getUint32(at + 42, true);
     const name = dec.decode(bytes.subarray(at + 46, at + 46 + nameLen)).replace(/\\/g, '/'); // zips made on Windows can write folders with a backslash
@@ -74,6 +74,7 @@ async function unzipFiles(buffer) {
     let data = bytes.subarray(start, start + size);
     if (method === 8) data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
     else if (method !== 0) throw new Error(`unsupported compression in ${name}`);
+    if (crc32(data) !== crc) throw new Error(`damaged zip file: ${name}`); // half a download: nothing is better than some of the trades
     out.push({ name, data });
   }
   return out;
@@ -94,6 +95,15 @@ function linkTargets(text) {
   const out = new Set();
   for (const m of String(text).matchAll(/\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g)) out.add(m[1].trim());
   return [...out];
+}
+
+/** `name`, or "name 2" when `taken` has it already (upper and lower case are one, as on Windows and Mac). */
+function freeName(name, taken) {
+  const dot = name.search(/\.(excalidraw\.md|[^.]*)$/i), [head, tail] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+  let free = name;
+  for (let n = 2; taken.has(free.toLowerCase()); n++) free = `${head} ${n}${tail}`;
+  taken.add(free.toLowerCase());
+  return free;
 }
 
 const fileSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);

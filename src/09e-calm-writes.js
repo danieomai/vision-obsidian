@@ -25,6 +25,14 @@ function bodyAttr(name, value) {
   if (typeof b.setAttribute === 'function') b.setAttribute(name, String(value));
 }
 
+/** Takes every mark of the journal off <body>: its classes, data-tvj-* attributes and custom properties. */
+function sweepBody(b) {
+  if (!b || !b.classList || !b.attributes || !b.style) return;
+  for (const c of [...b.classList]) if (/^(tvj|vk|vb)-/.test(c)) b.classList.remove(c);
+  for (const a of [...b.attributes]) if (/^data-(tvj|ed)-/.test(a.name)) b.removeAttribute(a.name);
+  for (const p of [...b.style]) if (/^--(tvj|lq|vh|vg|vk|ed|tj)-/.test(p)) b.style.removeProperty(p);
+}
+
 /** Sets (value) or clears (falsy) a custom property on <body>'s style only when it differs. */
 function bodyVar(name, value) {
   const b = typeof document !== 'undefined' ? document.body : null;

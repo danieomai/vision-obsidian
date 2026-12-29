@@ -8,6 +8,11 @@
 let TVJ_INTRO_LIFT = 0;
 
 const INTRO_STYLES = ['motion', 'cut', 'aperture', 'count'];
+const CURATED_INTRO_THEMES = ['liquidApplePro', 'liquidMonopo', 'liquidCursor', 'liquidTrueLab'];
+const introThemeOf = (plugin) => {
+  const id = plugin && plugin.settings && plugin.settings.theme;
+  return CURATED_INTRO_THEMES.includes(id) ? id : null;
+};
 // ms on full motion: `lift` is when the workspace starts to show (the exit begins), `exit` is how long the reveal takes
 const INTRO_MS = { motion: { lift: 1600, exit: 900 }, cut: { lift: 1700, exit: 800 }, aperture: { lift: 1400, exit: 1000 }, count: { lift: 1500, exit: 900 } };
 // The whole intro runs 25% slower than first built (user, 2026-12-09); every step and the exit scale with it.
@@ -25,14 +30,14 @@ function introCounts(plugin) {
     if (!Array.isArray(kept)) return null;
     const list = kept.filter((x) => x && x.trade && isCounted(x.trade));
     return { trades: list.length, days: new Set(list.map((x) => x.trade.date)).size };
-  } catch (e) { return null; }
+  } catch { return null; }
 }
 
 let introStop = null; // stops the intro that is running, without lifting
 
 function introAnim(el, frames, opts) {
   if (!el || typeof el.animate !== 'function') return null;
-  try { return el.animate(frames, Object.assign({ fill: 'both' }, opts)); } catch (e) { return null; }
+  try { return el.animate(frames, Object.assign({ fill: 'both' }, opts)); } catch { return null; }
 }
 const introEl = (tag, cls, text) => {
   const el = document.createElement(tag);
@@ -201,8 +206,7 @@ function introNumber(n, delay, dur) {
   const num = introEl('span', 'tvj-intro-num');
   String(Math.max(0, Math.floor(n))).split('').forEach((d, i) => {
     const col = introEl('span', 'tvj-intro-digit');
-    const stack = introEl('span', '');
-    stack.style.display = 'block';
+    const stack = introEl('span', 'tvj-intro-stack');
     for (let v = 0; v <= 9; v++) stack.appendChild(introEl('span', '', String(v)));
     col.appendChild(stack);
     introAnim(stack, [{ transform: 'none' }, { transform: `translateY(${-Number(d) * 10}%)` }], { duration: dur, delay: delay + i * 60, easing: labOut });
@@ -332,12 +336,95 @@ function introSplashVisible() {
 }
 const introWindowHidden = () => typeof document !== 'undefined' && (document.visibilityState === 'hidden' || document.hidden === true);
 
+/** Theme-matched startup intro for the 5 curated themes (respects adaptive light/dark polarity via effectiveTheme). */
+function introThemed(root, plan, ctx, themeId, plugin) {
+  const k = plan.k;
+  const s = (plugin && plugin.settings) || {};
+  const obs = typeof obsidianScheme === 'function' ? obsidianScheme() : null;
+  const pal = typeof effectiveTheme === 'function' ? effectiveTheme(themeId, s.colorMode, obs) : (typeof THEMES !== 'undefined' ? THEMES[themeId] : null);
+  const isDark = pal ? pal.scheme === 'dark' : true;
+  const bg = (pal && pal.bg) || (isDark ? '#0b0b0e' : '#f5f5f7');
+  const card = (pal && (pal.card || pal.panel || pal.bg)) || (isDark ? '#18181b' : '#ffffff');
+  const fg = (pal && pal.text) || (isDark ? '#f5f5f7' : '#111214');
+  const muted = (pal && pal.muted) || (isDark ? 'rgba(245,245,247,0.62)' : 'rgba(17,18,20,0.58)');
+  const accent = (pal && pal.accent) || (themeId === 'liquidCursor' ? '#f54e00' : '#0071e3');
+  const border = (pal && pal.line) || (isDark ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.14)');
+  root.setAttribute('data-intro-theme', themeId);
+  root.style.setProperty('--it-bg', bg);
+  root.style.setProperty('--it-card', card);
+  root.style.setProperty('--it-fg', fg);
+  root.style.setProperty('--it-muted', muted);
+  root.style.setProperty('--it-accent', accent);
+  root.style.setProperty('--it-border', border);
+
+  if (themeId === TL_THEME) return tlIntro(root, plan, ctx, pal || {});
+  const stage = introEl('div', 'tvj-it-stage');
+  root.appendChild(stage);
+  const countLine = ctx.counts
+    ? `${ctx.counts.trades} ${labSay('TRADES', 'LỆNH')} · ${ctx.counts.days} ${labSay('DAYS', 'NGÀY')}`
+    : `${ctx.dateText}`;
+
+  // the theme's own mark, the same one as on its top bar and its cards
+  const introMark = () => { const w = introEl('div', 'tvj-it-word tvj-wm'); w.setAttribute('data-wm', themeId); w.appendChild(introEl('span', 'tvj-wm-name', 'VISION')); return w; };
+
+  if (themeId === 'liquidApplePro') {
+    const word = introMark();
+    const sub = introEl('div', 'tvj-it-sub', `${ctx.dateText}${ctx.counts ? ` · ${countLine}` : ''}`);
+    const track = introEl('div', 'tvj-it-track');
+    const fill = introEl('div', 'tvj-it-fill');
+    track.appendChild(fill);
+    stage.append(word, sub, track);
+    introAnim(word, [{ opacity: 0, transform: 'scale(0.94) translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 640 * k, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+    introAnim(sub, [{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], { duration: 500 * k, delay: 140 * k, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+    introAnim(fill, [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: Math.max(400, plan.lift - 180 * k), delay: 100 * k, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+    return {
+      exit(ms) {
+        introAnim(stage, [{ opacity: 1, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(1.03)' }], { duration: ms, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+        introAnim(root, [{ opacity: 1 }, { opacity: 0 }], { duration: ms, delay: 40, easing: 'ease-out' });
+      },
+    };
+  }
+
+  if (themeId === 'liquidCursor') {
+    const frame = introEl('div', 'tvj-it-frame');
+    const top = introEl('div', 'tvj-it-kicker', '// WORKSPACE');
+    const cmd = introEl('div', 'tvj-it-cmd');
+    cmd.appendChild(introMark()); // its arrow and its blinking underscore are the prompt and the caret
+    const meta = introEl('div', 'tvj-it-sub', countLine);
+    frame.append(top, cmd, meta);
+    stage.appendChild(frame);
+    introAnim(frame, [{ opacity: 0, transform: 'translateY(8px) scale(0.985)' }, { opacity: 1, transform: 'none' }], { duration: 300 * k, easing: 'cubic-bezier(0.2, 0.9, 0.3, 1)' });
+    introAnim(meta, [{ opacity: 0 }, { opacity: 1 }], { duration: 240 * k, delay: 160 * k, easing: 'ease-out' });
+    return {
+      exit(ms) {
+        introAnim(frame, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(-6px)' }], { duration: Math.min(ms, 280), easing: 'cubic-bezier(0.2, 0.9, 0.3, 1)' });
+        introAnim(root, [{ opacity: 1 }, { opacity: 0 }], { duration: Math.min(ms, 300), easing: 'ease-out' });
+      },
+    };
+  }
+
+  if (themeId === 'liquidMonopo') {
+    const aura = introEl('div', 'tvj-it-aura');
+    const word = introMark();
+    const sub = introEl('div', 'tvj-it-sub', ctx.counts ? `${ctx.dateText}  ·  ${countLine}` : ctx.dateText);
+    stage.append(aura, word, sub);
+    introAnim(aura, [{ opacity: 0, transform: 'scale(0.92)' }, { opacity: 0.72, transform: 'scale(1)' }], { duration: 760 * k, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' });
+    introAnim(word, [{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }], { duration: 640 * k, delay: 90 * k, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' });
+    introAnim(sub, [{ opacity: 0 }, { opacity: 0.7 }], { duration: 520 * k, delay: 220 * k, easing: 'ease-out' });
+    return {
+      exit(ms) {
+        introAnim(root, [{ opacity: 1 }, { opacity: 0 }], { duration: ms, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' });
+      },
+    };
+  }
+}
+
 /** `opts.replay`: the "Replay intro" command: ignores settings.intro, replaces any intro that is running. */
 function playVisionIntro(plugin, opts) {
   if (typeof document === 'undefined' || !document.body || !document.createElement) return;
   const replay = !!(opts && opts.replay);
   if (replay && introStop) introStop();
-  if (document.getElementById('tvj-intro') || (!replay && plugin.settings.intro === false)) return;
+  if (document.getElementById('tvj-intro') || (!replay && (plugin.settings.intro === false || settingsOpen()))) return; // never over Settings, where the plugin is switched on
   const level = motionLevel();
   if (!replay && level === 'still') return;
   // On Windows (and slower cold starts), onload() can finish while Obsidian's loading splash still covers the window,
@@ -373,17 +460,18 @@ function playVisionIntro(plugin, opts) {
     return;
   }
   const prio = typeof isPriority === 'function' && isPriority(plugin && plugin.settings);
+  const introTheme = !prio ? introThemeOf(plugin) : null;
   const plan = introPlan(plugin.settings.introStyle, level === 'still' ? 'light' : level);
   const day = new Date(), locale = LANG === 'vi' ? 'vi-VN' : 'en-US';
   const part = (o) => day.toLocaleDateString(locale, o).replace(/[.,]/g, '').toUpperCase();
   const ctx = {
     dateText: `${part({ weekday: 'short' })} ${part({ day: '2-digit' })} ${part({ month: 'short' })}`,
     weekdayText: part({ weekday: 'long' }),
-    counts: (!prio && (plan.style === 'count' || plan.style === 'motion')) ? introCounts(plugin) : null,
+    counts: (!prio && (introTheme || plan.style === 'count' || plan.style === 'motion')) ? introCounts(plugin) : null,
   };
   if (prio) {
-    const s = (plugin && plugin.settings) || {}, today = isoDay(day);
-    const win = typeof sessionPhase === 'function' ? sessionPhase({ endedByHand: s.sessionEnded === today, startedByHand: s.sessionStarted === today, start: s.sessionStart, end: s.sessionEnd }) : null;
+    const s = (plugin && plugin.settings) || {};
+    const win = typeof sessionNow === 'function' ? sessionNow(plugin).win : null;
     ctx.phaseTag = win ? (win.phase === 'live' ? labSay('LIVE SESSION', 'PHIÊN ĐANG MỞ') : win.phase === 'prepare' ? labSay('PREPARE', 'CHUẨN BỊ') : labSay('SESSION ENDED', 'KẾT PHIÊN')) : labSay('SESSION', 'PHIÊN');
     ctx.accountTag = s.lastAccount ? String(s.lastAccount).toUpperCase() : labSay('PRIORITY DESK', 'BÀN ƯU TIÊN');
     ctx.statusLine = win && win.next
@@ -396,7 +484,7 @@ function playVisionIntro(plugin, opts) {
   root.setAttribute('data-style', prio ? 'priority' : plan.style);
   if (replay) root.setAttribute('data-replay', 'true');
   let view = null;
-  try { view = (prio ? introPriority : INTRO_STYLE_MAKERS[plan.style])(root, plan, ctx); } catch (e) { view = null; }
+  try { view = (prio ? introPriority : introTheme ? ((r, p, c) => introThemed(r, p, c, introTheme, plugin)) : INTRO_STYLE_MAKERS[plan.style])(root, plan, ctx); } catch { view = null; }
   if (!view) { root.remove(); return; }
   document.body.appendChild(root);
   if (document.querySelectorAll) document.querySelectorAll('.tvj-lab-curtain').forEach((el) => el.remove()); // a screen change already under way
@@ -426,7 +514,7 @@ function playVisionIntro(plugin, opts) {
     if (done) return;
     done = true;
     unhook();
-    try { performance.mark('vision:intro-end'); } catch (e) { /* no marks */ }
+    try { performance.mark('vision:intro-end'); } catch { /* no marks */ }
     root.setAttribute('data-out', 'true');
     lift();
     view.exit(ms);
@@ -446,6 +534,7 @@ class IntroStyleModal extends FuzzySuggestModal {
     super(app);
     this.plugin = plugin;
     this.setPlaceholder(labSay('Intro style', 'Kiểu mở đầu'));
+    if (this.modalEl && this.modalEl.addClass) this.modalEl.addClass('tvj-palette');
   }
   getItems() { return INTRO_STYLES.slice(); }
   getItemText(s) { return `${s === introStyleOf(this.plugin.settings.introStyle) ? '● ' : ''}${s.toUpperCase()}`; }

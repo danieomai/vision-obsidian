@@ -1,4 +1,4 @@
-// ---------- Vision Kit (vk-): the small parts every Liquid screen is built from. Pure markup, no logic; styled at the end of styles.css ----------
+// ---------- Vision Kit (vk-): the small parts every screen is built from. Pure markup, no logic; styled at the end of styles.css ----------
 
 /** A button. kind: 'primary' (solid ink, one per page header) | 'secondary' (hairline) | 'quiet' (text only). `label` is shown as given.
  *  opts.iconOnly: a round icon button (the label stays as aria-label); opts.count: a small number after the label (`.vkCount` to change it);
@@ -30,7 +30,7 @@ function vkTabs(parent, items, current, go, opts = {}) {
     const on = key === current;
     const b = row.createEl('button', { cls: `vk-tab${on ? ' is-active' : ''}`, attr: { role: 'tab', 'aria-selected': String(on), 'aria-label': label } });
     if (icon) setIcon(b.createSpan({ cls: 'vk-tab-icon' }), icon);
-    if (!(opts.iconOnly && icon)) b.createSpan({ cls: 'vk-tab-text', text: label });
+    if (!(opts.iconOnly && icon)) b.createSpan({ cls: 'vk-tab-text', text: label, attr: { 'data-t': label } });
     b.addEventListener('click', () => { if (opts.again || !b.hasClass('is-active')) go(key); });
     row.vkTabs.set(key, b);
   }
@@ -42,34 +42,14 @@ function vkTabsSet(row, key) {
   for (const [k, b] of row.vkTabs) { b.toggleClass('is-active', k === key); b.setAttribute('aria-selected', String(k === key)); }
 }
 
-/** A switch that is vkTabs in the Liquid look and the old segmented control (`tvj-seg`) in Classic. items = [[key, label], ...] (labels already translated);
- *  `go(key)` runs on a tap. opts.aria names the row; opts.role 'tablist' | 'group'; opts.cls kit classes; opts.classic old classes for the Classic row only;
- *  opts.itemCls old classes for each Classic button; opts.on the Classic chosen class (default 'is-on'); opts.pressed adds aria-pressed to Classic buttons.
- *  Returns the row: `.vkTabs` maps key -> button and `.vkSet(key)` lights another key (both looks). */
+/** A row of tabs that picks one thing (vkTabs). items = [[key, label], ...] (labels already translated); `go(key)` runs on a
+ *  tap. opts.aria names the row; opts.role 'group' for a choice that is not a tab list; opts.cls kit classes. Returns the row:
+ *  `.vkTabs` maps key -> button and `.vkSet(key)` lights another key. */
 function vkSwitch(parent, items, current, go, opts = {}) {
-  let row;
-  if (isLiquid()) {
-    row = vkTabs(parent, items, current, go, { cls: opts.cls, size: opts.size, again: opts.again });
-    if (opts.aria) row.setAttribute('aria-label', opts.aria);
-    if (opts.role === 'group') row.setAttribute('role', 'group');
-    row.vkSet = (key) => vkTabsSet(row, key);
-    return row;
-  }
-  const tabs = opts.role === 'tablist';
-  const attr = { role: opts.role || 'group' };
-  if (opts.aria) attr['aria-label'] = opts.aria;
-  row = parent.createDiv({ cls: `tvj-seg${opts.classic ? ' ' + opts.classic : ''}`, attr });
-  row.vkTabs = new Map();
-  const onCls = opts.on || 'is-on';
-  for (const [key, label] of items) {
-    const a = {};
-    if (tabs) { a.role = 'tab'; a['aria-selected'] = String(key === current); }
-    if (opts.pressed) a['aria-pressed'] = String(key === current);
-    const b = row.createEl('button', { text: label, cls: `${opts.itemCls ? opts.itemCls + ' ' : ''}${key === current ? onCls : ''}`.trim(), attr: a });
-    b.addEventListener('click', () => go(key));
-    row.vkTabs.set(key, b);
-  }
-  row.vkSet = (key) => { for (const [k, b] of row.vkTabs) { b.toggleClass(onCls, k === key); if (tabs) b.setAttribute('aria-selected', String(k === key)); if (opts.pressed) b.setAttribute('aria-pressed', String(k === key)); } };
+  const row = vkTabs(parent, items, current, go, { cls: opts.cls, size: opts.size, again: opts.again });
+  if (opts.aria) row.setAttribute('aria-label', opts.aria);
+  if (opts.role === 'group') row.setAttribute('role', 'group');
+  row.vkSet = (key) => vkTabsSet(row, key);
   return row;
 }
 
@@ -211,27 +191,9 @@ function vkBarRows(parent, rows) {
   return list;
 }
 
-/** A labelled form field around a control the caller made (input, select ...). Returns the label element. */
-function vkField(parent, label, control) {
-  const f = parent.createEl('label', { cls: 'vk-field' });
-  vkLabel(f, label);
-  if (control) f.appendChild(control);
-  return f;
-}
-
-/** Gives a Modal the Vision dialog skin (rounded sheet, light title, hairline foot). Every dialog that opens in the Liquid look gets it. */
+/** Gives a Modal the Vision dialog skin (rounded sheet, light title, hairline foot). Every dialog gets it. */
 function vkModalSkin(modal) {
   if (modal.modalEl && modal.modalEl.addClass) modal.modalEl.addClass('vk-modal');
-}
-
-/** Dresses a Modal as a Vision dialog: a head with the title (and a sub line) and a foot for the actions. Returns { head, foot }. */
-function vkModalShell(modal, title, sub) {
-  vkModalSkin(modal);
-  const head = modal.contentEl.createDiv({ cls: 'vk-modal-head' });
-  head.createEl('h2', { cls: 'vk-modal-title', text: title });
-  if (sub) head.createDiv({ cls: 'vk-modal-sub', text: sub });
-  const foot = modal.contentEl.createDiv({ cls: 'vk-modal-foot' });
-  return { head, foot };
 }
 
 /** A chip you tap on and off (tags, mistakes, an account, a grade). `on` is its state; `run()` is called on every tap and the caller sets the new
@@ -303,11 +265,60 @@ function vkDockTab(dock, icon, label, run, on, badge) {
   const attr = { 'aria-label': label };
   if (on) attr['aria-current'] = 'page';
   const b = dock.createEl('button', { cls: `vk-dock-tab${on ? ' is-on' : ''}`, attr });
+  b.createSpan({ cls: 'vk-dock-thumb' }); // the lit capsule under the icon and name, shown on the tab you are on
   setIcon(b.createSpan({ cls: 'vk-dock-icon' }), icon);
   b.createSpan({ cls: 'vk-dock-label', text: label });
   if (badge) b.createSpan({ cls: 'vk-dock-badge', text: String(badge) });
   if (run) b.addEventListener('click', run);
   return b;
+}
+/** Where the pill's tabs stand now, read just before the dock is drawn again: { on, spots: [{ left, width }] }, or null off a phone. */
+function dockPillSpots(dock) {
+  const tabs = dock.querySelectorAll ? [...dock.querySelectorAll('.vk-dock-pill .vk-dock-tab')] : [];
+  if (!tabs.length || !tabs[0].getBoundingClientRect || !tabs[0].offsetWidth) return null;
+  return { on: tabs.findIndex((b) => b.classList.contains('is-on')), spots: tabs.map((b) => { const r = b.getBoundingClientRect(); return { left: r.left, width: r.width }; }) };
+}
+/** The tab a screen belongs to: 0 to 3 as drawn, 4 (More) for the screens opened from there, -1 for none. */
+function dockTabAt(prio, here, dashTab) {
+  if (!here) return -1;
+  const numbers = dashTab === 'analytics' || dashTab === 'simulation'; // the simulation is one of its pages
+  if (prio) return here === VIEW_TYPE && !numbers && dashTab !== 'calendar' ? 0 : here === JOURNAL_VIEW_TYPE ? 1 : here === ACCOUNTS_VIEW_TYPE ? 2 : here === LOGIC_VIEW_TYPE ? 3 : 4;
+  return here === VIEW_TYPE ? (numbers ? 2 : dashTab === 'calendar' ? 3 : 0) : here === JOURNAL_VIEW_TYPE ? 1 : 4;
+}
+/** Lights tab `at` in place. A press lights it before its screen is there; until that lands, the old screen's own events do not take the light back. */
+function dockPillLight(dock, at, pressed) {
+  const tabs = dock.querySelectorAll ? [...dock.querySelectorAll('.vk-dock-pill .vk-dock-tab')] : [];
+  if (!tabs.length) return;
+  const going = dock.tvjGoing;
+  if (pressed) dock.tvjGoing = { at, until: Date.now() + 1200 };
+  else if (going) { if (going.at !== at && Date.now() < going.until) return; dock.tvjGoing = null; }
+  if (tabs.findIndex((b) => b.classList.contains('is-on')) === at) return;
+  const was = dockPillSpots(dock);
+  tabs.forEach((b, i) => {
+    b.classList.toggle('is-on', i === at);
+    if (i === at) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  dockPillMove(dock.querySelector('.vk-dock-pill'), was);
+}
+/** The lit capsule slides from the old tab to the new one, and the icons make room, instead of jumping there. */
+function dockPillMove(pill, was) {
+  if (!was || !pill.querySelectorAll || !onPhone() || motionLevel() === 'still' || MOTION_CHOICE === 'light') return;
+  const now = dockPillSpots(pill.parentElement);
+  if (!now || now.spots.length !== was.spots.length || now.on === was.on) return;
+  const how = { duration: 300, easing: 'cubic-bezier(0.26, 1, 0.48, 1)', fill: 'backwards' };
+  [...pill.querySelectorAll('.vk-dock-tab')].forEach((b, i) => {
+    const icon = b.querySelector('.vk-dock-icon'), a = was.spots[i], z = now.spots[i];
+    const mid = (r, lit) => (lit ? r.left + 14 : r.left + r.width / 2 - 11); // the icon's own left edge
+    if (icon && icon.animate) icon.animate({ transform: [`translateX(${(mid(a, i === was.on) - mid(z, i === now.on)).toFixed(1)}px)`, 'none'] }, how);
+  });
+  if (now.on < 0) return;
+  const lit = pill.querySelectorAll('.vk-dock-tab')[now.on], thumb = lit.querySelector('.vk-dock-thumb'), word = lit.querySelector('.vk-dock-label');
+  const from = was.spots[was.on], to = now.spots[now.on];
+  if (thumb && thumb.animate) {
+    if (from) thumb.animate({ left: [`${(from.left - to.left).toFixed(1)}px`, '0px'], width: [`${from.width.toFixed(1)}px`, `${to.width.toFixed(1)}px`] }, how);
+    else thumb.animate({ opacity: [0, 1] }, how);
+  }
+  if (word && word.animate) word.animate({ opacity: [0, 1] }, { duration: 180, delay: 90, fill: 'backwards' });
 }
 /** The round New trade button of the phone tab bar. */
 function vkDockFab(dock, icon, label, run) {

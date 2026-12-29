@@ -6,10 +6,8 @@
  *  time-of-day skin; the bottom strip that used to show them is gone: the session chip in the top bar carries the clocks). */
 function visionHudItems(plugin, now = Date.now()) {
   const s = plugin.settings || {};
-  const today = isoDay(new Date(now));
-  const win = sessionPhase({ now, endedByHand: s.sessionEnded === today, start: s.sessionStart, end: s.sessionEnd });
-  const trades = plugin.getTrades().map((x) => x.trade);
-  const g = glanceOf({ trades, accountInfo: s.accountInfo, payouts: s.payouts, lastAccount: s.lastAccount, maxTrades: s.maxTradesPerDay, now: new Date(now) });
+  const { day, win, trades } = sessionNow(plugin, now);
+  const g = glanceOf({ trades, accountInfo: s.accountInfo, payouts: s.payouts, lastAccount: s.lastAccount, maxTrades: s.maxTradesPerDay, now: new Date(now), today: day });
   const pnl = g.today.pnl;
   // the mood canvas tint: cool before the session, warm while live, muted after a losing day, green-grey after a good one
   const mood = pnl < 0 ? 'loss' : win.phase === 'prepare' ? 'prepare' : win.phase === 'live' ? 'live' : pnl > 0 ? 'good' : 'ended';
@@ -31,8 +29,9 @@ function visionHud(plugin, on) {
 
 /** Vision's edge-to-edge empty state: marks the empty card and adds two small pills (log a trade, import) that open the existing modals. */
 function visionEmptyPills(view, el) {
-  if (!isLiquid() || !el || !el.createDiv) return;
+  if (!el || !el.createDiv) return;
   el.addClass('tvj-vh-empty');
+  tlEmpty(el);
   const row = el.createDiv({ cls: 'tvj-vh-empty-pills' });
   vkButton(row, tx('New trade'), () => new NewTradeModal(view.app, view.plugin).open(), { kind: 'primary', icon: 'plus' });
   vkButton(row, tx('Import trades'), () => new ImportCsvModal(view.app, view.plugin).open(), { kind: 'secondary', icon: 'download' });
@@ -45,7 +44,7 @@ function visionMood(plugin, on) {
   const want = !!on && plugin.settings.visionMood === true;
   bodyClass('tvj-vh-mood', want);
   if (!want) { if (b.dataset && b.dataset.tvjMood !== undefined) delete b.dataset.tvjMood; return; }
-  try { const mood = visionHudItems(plugin).mood; if (b.dataset.tvjMood !== mood) b.dataset.tvjMood = mood; } catch (e) { delete b.dataset.tvjMood; }
+  try { const mood = visionHudItems(plugin).mood; if (b.dataset.tvjMood !== mood) b.dataset.tvjMood = mood; } catch { delete b.dataset.tvjMood; }
 }
 
 /** Vision's time-of-day skin (Settings: Time-of-day skin, off by default): tags <body> with the New York session's part
@@ -55,7 +54,7 @@ function visionClock(plugin, on) {
   if (!b || !b.classList) return;
   const want = !!on && plugin.settings.visionClock === true;
   bodyClass('tvj-vh-clock', want);
-  const set = () => { try { const c = visionHudItems(plugin).clock; if (b.dataset.tvjClock !== c) b.dataset.tvjClock = c; } catch (e) { delete b.dataset.tvjClock; } };
+  const set = () => { try { const c = visionHudItems(plugin).clock; if (b.dataset.tvjClock !== c) b.dataset.tvjClock = c; } catch { delete b.dataset.tvjClock; } };
   if (!want) {
     if (b.dataset && b.dataset.tvjClock !== undefined) delete b.dataset.tvjClock;
     if (plugin.vhClockTimer) window.clearInterval(plugin.vhClockTimer);
@@ -73,7 +72,7 @@ function visionClock(plugin, on) {
  *  superscript tag, so the number itself carries the size. Text it cannot split (a mask, a dash, a range) is written as it is. */
 function visionNumber(el, text) {
   const s = String(text == null ? '' : text);
-  const m = isLiquid() ? /^([+\-−]?)([^\d\s+\-−.,]{1,3})?\s?([\d][\d.,]*)\s?(%|R|x|×|k|K|M)?$/.exec(s) : null;
+  const m = /^([+\-−]?)([^\d\s+\-−.,]{1,3})?\s?([\d][\d.,]*)\s?(%|R|x|×|k|K|M)?$/.exec(s);
   if (!m || (!m[2] && !m[4])) { el.setText(s); return el; }
   el.empty();
   el.addClass('tvj-vh-figure');

@@ -1,11 +1,11 @@
-// ---------- Liquid Analytics: six sub-tabs, as in LiquidJournal (Overview, Performance, Time, Psychology, Insights, Risk) ----------
+// ---------- Analytics: six sub-tabs (Overview, Performance, Time, Psychology, Insights, Risk) ----------
 
 const AN_TABS = [['overview', 'layout-dashboard', 'Overview'], ['performance', 'target', 'Performance'], ['time', 'clock', 'Time'], ['psychology', 'brain', 'Psychology'], ['insights', 'lightbulb', 'Insights'], ['risk', 'shield-alert', 'Risk']];
 /** The page: each section's key, its small line over the big heading, its heading, and what draws it. */
 const AN_SECTIONS = [
-  ['overview', null, null, (root, ctx) => lqAnOverview.call(ctx.view, root, ctx)],
-  ['performance', 'What you trade, and which setups pay.', 'Performance', (root, ctx) => lqAnPerformance.call(ctx.view, root, ctx)],
-  ['time', 'When you trade best.', 'Time', (root, ctx) => lqAnTime.call(ctx.view, root, ctx)],
+  ['overview', null, null, (root, ctx) => lqAnOverview(root, ctx)],
+  ['performance', 'What you trade, and which setups pay.', 'Performance', (root, ctx) => lqAnPerformance(root, ctx)],
+  ['time', 'When you trade best.', 'Time', (root, ctx) => lqAnTime(root, ctx)],
   ['psychology', 'How your head shows up in the numbers.', 'Psychology', (root, ctx) => lqAnPsychology.call(ctx.view, root, ctx)],
   ['insights', 'Patterns your journal found.', 'Insights', (root, ctx) => lqAnInsights.call(ctx.view, root, ctx)],
   ['risk', 'How much you put on the line.', 'Risk', (root, ctx) => lqAnRisk.call(ctx.view, root, ctx)],
@@ -28,12 +28,13 @@ function lqAnScrollTo(view, key) {
   else {
     // a jump needs real heights, so every section is drawn while the page travels
     const all = view.anSections.map(([, sec]) => sec);
-    for (const sec of all) sec.style.contentVisibility = 'visible';
+    for (const sec of all) sec.classList.add('tvj-all-drawn');
     hit[1].scrollIntoView({ behavior: 'smooth', block: 'start' });
-    window.setTimeout(() => { for (const sec of all) sec.style.contentVisibility = ''; }, 1500);
+    window.setTimeout(() => { for (const sec of all) sec.classList.remove('tvj-all-drawn'); }, 1500);
   }
 }
 
+const AN_SLIDERS = '.tvj-lq-an-matrix, .tvj-lq-an-heat, .tvj-lq-heat-grid, .tvj-heat-scroll';
 /** The whole Analytics page, one long scroll: the pills (sticky), then Overview, then a section for each of the others. */
 function lqAnPage(view, root, base) {
   const ctx = { ...base, view };
@@ -62,9 +63,21 @@ function lqAnPage(view, root, base) {
     // off-screen sections are not laid out or painted (styles.css); a redraw reuses the last height so the scroll does not move
     const tall = view.anHeights && view.anHeights[key];
     if (tall) sec.style.containIntrinsicSize = `auto ${tall}px`;
-    draw(sec, ctx);
+    const fill = () => {
+      sec.querySelectorAll('.tvj-lq-an-grid').forEach(lqFillRows);
+      // a finger on a table that slides sideways moves the table: Obsidian would open a side panel at its end
+      sec.querySelectorAll(AN_SLIDERS).forEach((el) => { el.dataset.ignoreSwipe = 'true'; });
+    };
+    draw(sec, ctx); fill();
     const fixed = title ? 2 : 0;
-    view.anRedraws.set(key, () => { while (sec.children.length > fixed) sec.lastElementChild.remove(); draw(sec, ctx); });
+    view.anRedraws.set(key, () => {
+      // a tap on a filter changes the numbers in place: no second entrance, and a table you slid stays where it was
+      const slid = [...sec.querySelectorAll(AN_SLIDERS)].map((el) => el.scrollLeft);
+      sec.dataset.anAgain = 'true';
+      while (sec.children.length > fixed) sec.lastElementChild.remove();
+      draw(sec, ctx); fill();
+      [...sec.querySelectorAll(AN_SLIDERS)].forEach((el, i) => { if (slid[i]) el.scrollLeft = slid[i]; });
+    });
   }
   // the active pill follows the scroll: the last section whose top has passed the pills
   const mark = () => {
@@ -94,7 +107,7 @@ function lqAnPage(view, root, base) {
 
 /** One number tile: a label, a value, and an optional picture or note under it. */
 function lqAnTile(parent, label, value, i, o = {}) {
-  const el = parent.createDiv({ cls: `tvj-lq-home-tile tvj-lq-an-stat${o.open ? ' is-link' : ''}`, attr: { style: `--i:${i}` } });
+  const el = parent.createDiv({ cls: `tvj-lq-home-tile tvj-lq-an-stat${o.open ? ' is-link' : ''}`, attr: { style: `--i:${i};--len:${String(value).length}` } });
   el.createDiv({ cls: 'tvj-lq-home-eyebrow', text: tx(label) });
   const row = el.createDiv({ cls: 'tvj-lq-an-stat-row' });
   visionNumber(row.createDiv({ cls: `tvj-lq-home-num ${o.tone || ''}${o.money ? ' tvj-lq-money' : ''}` }), value);
@@ -105,9 +118,7 @@ function lqAnTile(parent, label, value, i, o = {}) {
   return el;
 }
 
-function lqAnOverview(root, { s, trades, cash, allItems }) {
-  const view = this;
-  const wins = trades.filter((t) => netPnl(t) > 0);
+function lqAnOverview(root, { view, s, trades, cash, allItems }) {
   const winRAvg = avgWinR(trades);
   const best = trades.reduce((a, t) => (netPnl(t) > netPnl(a) ? t : a), trades[0]);
   const worst = trades.reduce((a, t) => (netPnl(t) < netPnl(a) ? t : a), trades[0]);
@@ -116,20 +127,24 @@ function lqAnOverview(root, { s, trades, cash, allItems }) {
   lqAnTile(strip, 'Total P&L', cash(s.net), 0, { tone: lqTone(s.net), money: true });
   lqAnTile(strip, 'Win rate', `${Math.round(s.winRate)}%`, 1, { ring: s.winRate / 100, tone: s.winRate >= 50 ? 'is-up' : 'is-down' });
   lqAnTile(strip, 'Avg win RR', winRAvg === null ? '—' : `${winRAvg.toFixed(2)}R`, 2, { bar: winRAvg === null ? 0 : winRAvg / 5, tone: 'is-up' });
-  lqAnTile(strip, 'Profit factor', s.profitFactor === null ? '∞' : s.profitFactor.toFixed(2), 3, { bar: s.profitFactor === null ? 1 : s.profitFactor / 3, tone: s.profitFactor === null || s.profitFactor >= 1 ? 'is-up' : 'is-down' });
+  const pf = s.profitFactor === null ? (s.wins ? Infinity : null) : s.profitFactor; // no loss yet: endless; no win and no loss: no figure
+  lqAnTile(strip, 'Profit factor', pf === null ? '—' : pf === Infinity ? '∞' : pf.toFixed(2), 3, { bar: pf === null ? 0 : pf === Infinity ? 1 : pf / 3, tone: pf === null ? '' : pf >= 1 ? 'is-up' : 'is-down' });
   const pick = (t) => { const it = itemOf(t); return it ? () => view.plugin.openInSide(it.file) : null; };
-  lqAnTile(strip, 'Best trade', cash(netPnl(best)), 4, { tone: lqTone(netPnl(best)), money: true, note: `${best.symbol || ''} · ${best.date}`, open: pick(best) });
-  lqAnTile(strip, 'Worst trade', cash(netPnl(worst)), 5, { tone: lqTone(netPnl(worst)), money: true, note: `${worst.symbol || ''} · ${worst.date}`, open: pick(worst) });
+  const shortDay = (iso) => (iso ? new Date(`${iso}T12:00:00`).toLocaleDateString(LANG === 'vi' ? 'vi-VN' : 'en-US', { month: 'short', day: 'numeric' }) : '');
+  lqAnTile(strip, 'Best trade', cash(netPnl(best)), 4, { tone: lqTone(netPnl(best)), money: true, note: `${best.symbol || ''} · ${shortDay(best.date)}`, open: pick(best) });
+  lqAnTile(strip, 'Worst trade', cash(netPnl(worst)), 5, { tone: lqTone(netPnl(worst)), money: true, note: `${worst.symbol || ''} · ${shortDay(worst.date)}`, open: pick(worst) });
 
   const grid = root.createDiv({ cls: 'tvj-lq-home-grid tvj-lq-an-grid' });
   // cumulative P&L
   const eq = lqCard(grid, 'Cumulative P&L', 6, 'tvj-lq-home-curve tvj-lq-an-wide');
+  if (tlOn()) { tlCloud(eq, trades, { seen: view.tlEq || (view.tlEq = {}) }); tlLegend(eq, trades.length); } else {
   const curve = underwaterCurve(trades);
   const W = 600, H = 190;
   const line = lqLine([0, ...curve.map((c) => c.total)], W, H);
   const svg = svgEl(eq.createDiv({ cls: 'tvj-lq-home-curve-plot' }), 'svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': tx('Cumulative P&L') });
   svgEl(svg, 'line', { x1: 0, x2: W, y1: line.y(0), y2: line.y(0), class: 'tvj-lq-home-zero' });
   svgEl(svg, 'path', { d: line.d, class: `tvj-lq-home-line ${lqTone(s.net)}`, pathLength: 1 });
+  }
 
   // the P&L calendar, with $ / R / % and a month either side
   const cal = lqCard(grid, null, 7, 'tvj-lq-an-wide tvj-lq-an-cal');
@@ -155,7 +170,7 @@ function lqAnOverview(root, { s, trades, cash, allItems }) {
 }
 
 const PERF_MIN = 5; // under this many trades a figure is faded: too few to say anything
-/** A letter for a win rate: LiquidJournal grades each setup this way. */
+/** A letter for a win rate, to grade each setup. */
 const gradeOfRate = (wr) => (wr >= 70 ? 'A+' : wr >= 60 ? 'A' : wr >= 50 ? 'B' : wr >= 40 ? 'C' : 'F');
 const pct = (n) => `${Math.round(n)}%`;
 
@@ -197,8 +212,17 @@ function lqDonut(parent, rows, total) {
 /** The chips a trade carries, by kind: win rate with a chip, against the same trades without it. */
 const CHIP_KINDS = [['confluences', 'Confluences'], ['confirmations', 'Confirmations'], ['bonus', 'Bonuses']];
 
-function lqAnPerformance(root, { s, proc, open, trades, cash, hidden }) {
-  const view = this;
+function lqAnPerformance(root, { view, s, proc, open, trades, cash, hidden }) {
+  // the shape of your edge: payoff, recovery, how steady the days are and the longest runs
+  const e = edgeStats(trades);
+  const edge = root.createDiv({ cls: 'tvj-lq-an-strip tvj-lq-an-six' });
+  const runNow = e.run === 0 ? '' : `${tx('Now')}: ${Math.abs(e.run)} ${tx(e.run > 0 ? 'in a row won' : 'in a row lost')}`;
+  lqAnTile(edge, 'Payoff ratio', e.payoff === null ? '—' : `${e.payoff.toFixed(2)}x`, 0, { tone: e.payoff !== null && e.payoff >= 1 ? 'is-up' : 'is-down', note: tx('Average win over average loss') });
+  lqAnTile(edge, 'Recovery factor', e.recovery === null ? '—' : e.recovery.toFixed(2), 1, { tone: e.recovery !== null && e.recovery >= 1 ? 'is-up' : 'is-down', note: tx('Net P&L over max drawdown') });
+  lqAnTile(edge, 'Winning days', e.greenRate === null ? '—' : pct(e.greenRate), 2, { ring: e.greenRate === null ? 0 : e.greenRate / 100, tone: e.greenRate !== null && e.greenRate >= 50 ? 'is-up' : 'is-down', note: `${e.greenDays} ${tx('of')} ${e.days} ${tx('days')}` });
+  lqAnTile(edge, 'Best day share', e.bestDayShare === null ? '—' : pct(e.bestDayShare), 3, { tone: e.bestDayShare !== null && e.bestDayShare > 50 ? 'is-down' : 'is-up', note: tx('of gross profit in one day') });
+  lqAnTile(edge, 'Longest win streak', String(e.bestWin), 4, { tone: 'is-up', note: e.run > 0 ? runNow : '' });
+  lqAnTile(edge, 'Longest loss streak', String(e.bestLoss), 5, { tone: e.bestLoss ? 'is-down' : '', note: e.run < 0 ? runNow : '' });
   const grid = root.createDiv({ cls: 'tvj-lq-home-grid tvj-lq-an-grid' });
   const card = (label, i, cls, hint) => { const c = lqCard(grid, label, i, cls); if (hint) c.createDiv({ cls: 'tvj-lq-home-sub', text: tx(hint) }); return c; };
   const setupRows = groupStats(trades, (t) => ((t.setups || []).length ? t.setups : [])).sort((a, b) => b.trades - a.trades);
@@ -258,7 +282,7 @@ function lqAnPerformance(root, { s, proc, open, trades, cash, hidden }) {
     for (const r of mrows) {
       mx.createDiv({ cls: 'tvj-lq-an-mx-name', text: r.name, attr: { title: r.name } });
       for (const [key] of SESS) {
-        const list = r.list.filter((t) => tradeSession(t.date, t.time) === key), net = list.reduce((a, t) => a + netPnl(t), 0);
+        const list = r.list.filter((t) => tradeSession(t.date, t.time) === key), net = sumPnl(list);
         const cell = mx.createDiv({ cls: `tvj-lq-an-mx-cell ${list.length ? lqTone(net) : ''}${list.length && list.length < PERF_MIN ? ' is-faded' : ''}${list.length ? ' tvj-lq-money' : ''}`, text: list.length ? cash(net) : '—' });
         if (list.length) cell.setAttr('title', `${list.length} ${tx(list.length === 1 ? 'trade' : 'trades')}`);
       }
@@ -315,6 +339,8 @@ function lqClock(min, h24) {
   const m = ((Math.round(min) % 1440) + 1440) % 1440, h = Math.floor(m / 60);
   return h24 ? `${pad2(h)}:${pad2(m % 60)}` : `${h % 12 || 12}:${pad2(m % 60)} ${h < 12 ? 'AM' : 'PM'}`;
 }
+/** A whole hour as a row name: "8 AM" or "08:00", short enough for one line on a phone. */
+function lqHour(h, h24) { return lqClock(h * 60, h24).replace(':00 ', ' '); }
 /** Minutes to add to a New York clock time to get the local one. */
 function lqNyShift() { const ny = nyMinutes(isoDay(new Date()), '12:00'); return Number.isFinite(ny) ? ((720 - ny) % 1440 + 1440) % 1440 : 0; }
 /** The minute of the day a trade was opened, on the local clock or New York's. */
@@ -329,15 +355,14 @@ function lqAnToggle(view, parent, field, items, current) {
   vkTabs(parent, items.map(([k, label]) => [k, tx(label)]), current, (k) => { view[field] = k; lqAnRedraw(view, parent); });
 }
 
-function lqAnTime(root, { s, proc, open, trades, cash, hidden }) {
-  const view = this;
+function lqAnTime(root, { view, s, proc, open, trades, cash, hidden }) {
   const zone = view.anZone === 'ny' ? 'ny' : 'my', h24 = view.anClock !== '12', metric = view.anMetric === 'win' ? 'win' : 'pnl';
   const bar = root.createDiv({ cls: 'tvj-lq-an-controls' });
   lqAnToggle(view, bar, 'anZone', [['my', 'My time'], ['ny', 'New York']], zone);
   lqAnToggle(view, bar, 'anClock', [['12', 'AM/PM'], ['24', '24h']], h24 ? '24' : '12');
   lqAnToggle(view, bar, 'anMetric', [['pnl', '$'], ['win', 'Win %']], metric);
   const shift = zone === 'ny' ? 0 : lqNyShift();
-  const val = (list) => (metric === 'win' ? computeStats(list).winRate : list.reduce((a, t) => a + netPnl(t), 0));
+  const val = (list) => (metric === 'win' ? computeStats(list).winRate : sumPnl(list));
   const show = (v) => (metric === 'win' ? pct(v) : cash(v));
   const tone = (v) => (metric === 'win' ? (v >= 50 ? 'is-up' : 'is-down') : lqTone(v));
   const stamped = trades.map((t) => ({ t, m: lqMinuteOf(t, zone) })).filter((x) => Number.isFinite(x.m));
@@ -393,7 +418,7 @@ function lqAnTime(root, { s, proc, open, trades, cash, hidden }) {
     hm.createDiv({ cls: 'tvj-lq-home-eyebrow tvj-lq-an-mx-head', text: tx('Total') });
     const cell = (list) => { const v = list.length ? val(list) : null; const e = hm.createDiv({ cls: `tvj-lq-an-mx-cell ${v === null ? '' : tone(v)}${list.length && list.length < PERF_MIN ? ' is-faded' : ''}${metric === 'pnl' && v !== null ? ' tvj-lq-money' : ''}`, text: v === null ? '—' : show(v) }); if (v !== null) e.setAttr('title', `${list.length} ${tx(list.length === 1 ? 'trade' : 'trades')}`); };
     for (const h of hours) {
-      hm.createDiv({ cls: 'tvj-lq-an-mx-name', text: lqClock(h * 60, h24) });
+      hm.createDiv({ cls: 'tvj-lq-an-mx-name', text: lqHour(h, h24) });
       const inHour = stamped.filter(({ m }) => Math.floor((((m % 1440) + 1440) % 1440) / 60) === h);
       for (const d of used) cell(inHour.filter(({ t }) => new Date(`${t.date}T12:00:00`).getDay() === d).map((x) => x.t));
       cell(inHour.map((x) => x.t));
@@ -404,14 +429,15 @@ function lqAnTime(root, { s, proc, open, trades, cash, hidden }) {
   const dc = card('Hold time', 3, 'tvj-lq-an-by', 'Average hold of winners and losers, all trades and each session');
   const timed = trades.filter((t) => t.duration > 0);
   const avg = (l) => (l.length ? l.reduce((a, t) => a + t.duration, 0) / l.length : null);
+  const ended = (l, how) => l.filter((t) => vcOutcome(netPnl(t)) === how);
   if (!timed.length) dc.createDiv({ cls: 'tvj-lq-home-sub', text: tx('Nothing yet') });
   else {
     const groups = [[tx('All trades'), timed], ...NY_SESSIONS.map(([n]) => [tx(n), timed.filter((t) => tradeSession(t.date, t.time) === n)]).filter(([, l]) => l.length)];
-    const longest = Math.max(1, ...groups.flatMap(([, l]) => [avg(l.filter((t) => netPnl(t) > 0)), avg(l.filter((t) => netPnl(t) < 0))]).filter((v) => v !== null));
+    const longest = Math.max(1, ...groups.flatMap(([, l]) => [avg(ended(l, 'win')), avg(ended(l, 'loss'))]).filter((v) => v !== null));
     groups.forEach(([name, l], i) => {
       const row = dc.createDiv({ cls: 'tvj-lq-hold-row', attr: { style: `--i:${i}` } });
       row.createDiv({ cls: 'tvj-lq-bars-title', text: name, attr: { title: name } });
-      for (const [cls, label, list] of [['is-up', 'Winners', l.filter((t) => netPnl(t) > 0)], ['is-down', 'Losers', l.filter((t) => netPnl(t) < 0)]]) {
+      for (const [cls, label, list] of [['is-up', 'Winners', ended(l, 'win')], ['is-down', 'Losers', ended(l, 'loss')]]) {
         const v = avg(list), line = row.createDiv({ cls: 'tvj-lq-hold-line' });
         line.createSpan({ cls: 'tvj-lq-home-sub', text: tx(label) });
         line.createDiv({ cls: 'tvj-lq-bars-track' }).createDiv({ cls: `tvj-lq-bars-fill ${cls}`, attr: { style: `--w:${v === null ? 0 : Math.round((v / longest) * 100)}%` } });
@@ -421,14 +447,14 @@ function lqAnTime(root, { s, proc, open, trades, cash, hidden }) {
   }
   const held = durationBuckets(trades).rows.filter((r) => r.count);
   const pc = card('P&L by hold time', 4, 'tvj-lq-an-by');
-  if (held.length) lqBars(pc, held.map((r) => ({ name: r.label, trades: r.count, winRate: r.count ? (r.wins / r.count) * 100 : 0, net: r.net })), open((n) => ({ duration: n })), cash); else pc.createDiv({ cls: 'tvj-lq-home-sub', text: tx('Nothing yet') });
+  if (held.length) lqBars(pc, held.map((r) => ({ name: r.label, trades: r.count, winRate: r.winRate, net: r.net })), open((n) => ({ duration: n })), cash); else pc.createDiv({ cls: 'tvj-lq-home-sub', text: tx('Nothing yet') });
 
   // the year by rules kept (not money), and the hour-of-day strip of clean trades
   const lvRk = rulesDayLevels(trades);
   const ycRk = lqCard(grid, 'Year by rules kept', 5, 'tvj-lq-an-by');
   if (!lvRk.size) ycRk.createDiv({ cls: 'tvj-lq-home-sub', text: tx('Review a trade to see this.') });
   else {
-    const ygRk = activityGrid(trades, []);
+    const ygRk = activityGrid(trades);
     for (const w of ygRk.weeks) for (const d of w) { const l = lvRk.get(d.date); d.level = l ? l.level : 0; d.clean = l; }
     view.plugin.renderHeat(ycRk, ygRk, (d) => (d.clean ? `${d.clean.clean}/${d.clean.total} ${tx('clean trades')}` : ''));
   }
@@ -438,7 +464,7 @@ function lqAnTime(root, { s, proc, open, trades, cash, hidden }) {
   else {
     const strip2Rk = hcRk.createDiv({ cls: 'tvj-lq-hourstrip' });
     for (const e of hsRk) {
-      const c = strip2Rk.createDiv({ cls: 'tvj-lq-hourstrip-cell', attr: { style: `--heat:${(e.pct / 100).toFixed(2)}`, title: `${String(e.hour).padStart(2, '0')}:00 · ${e.clean}/${e.n}` } });
+      const c = strip2Rk.createDiv({ cls: `tvj-lq-hourstrip-cell${e.pct >= 60 ? ' is-strong' : ''}`, attr: { style: `--heat:${(e.pct / 100).toFixed(2)}`, title: `${String(e.hour).padStart(2, '0')}:00 · ${e.clean}/${e.n}` } });
       c.createDiv({ cls: 'tvj-lq-heat-col', text: String(e.hour).padStart(2, '0') });
       c.createDiv({ text: `${e.pct}%` });
     }
@@ -520,7 +546,7 @@ function lqAnPsychology(root, { s, proc, open, trades, cash, hidden }) {
       t.createDiv({ cls: 'tvj-lq-heat-name', text: r.name, attr: { title: r.name } });
       for (const c of cols) {
         const n = get(r, c) || 0;
-        t.createDiv({ cls: `tvj-lq-heat-cell${n ? ' is-on' : ''}`, text: n ? String(n) : '', attr: { style: `--heat:${(n / heat.max).toFixed(2)}`, title: `${r.name} · ${n}` } });
+        t.createDiv({ cls: `tvj-lq-heat-cell${n ? ' is-on' : ''}${n / heat.max >= 0.65 ? ' is-strong' : ''}`, text: n ? String(n) : '', attr: { style: `--heat:${(n / heat.max).toFixed(2)}`, title: `${r.name} · ${n}` } });
       }
     }
   };
@@ -586,56 +612,73 @@ function lqAnRisk(root, { s, proc, open, trades, cash, hidden }) {
     const c = cols.createDiv({ cls: `tvj-lq-an-day ${lqTone(d.pnl)}`, attr: { style: `--h:${Math.round((Math.abs(d.pnl) / most) * 50)}%;--i:${i}`, title: hidden ? `${day} · ${d.trades}` : `${day} · ${cash(d.pnl)} · ${d.trades}` } });
     c.createDiv({ cls: 'tvj-lq-an-day-bar' });
   });
-  const green = days.filter(([, d]) => d.pnl > 0).length;
-  dc.createDiv({ cls: 'tvj-lq-home-sub', text: `${green} ${tx('green')} · ${days.length - green} ${tx('red')}` });
+  const won = days.filter(([, d]) => vcOutcome(d.pnl) === 'win').length, lost = days.filter(([, d]) => vcOutcome(d.pnl) === 'loss').length; // a flat day is neither
+  dc.createDiv({ cls: 'tvj-lq-home-sub', text: `${won} ${tx(won === 1 ? 'winning day' : 'winning days')} · ${lost} ${tx(lost === 1 ? 'losing day' : 'losing days')}` });
 
 }
 
-// ----- Insights: patterns the journal found. Each detector compares two groups and speaks only with enough trades on both sides -----
-function lqAnInsights(root, { s, trades, cash, hidden }) {
-  const MIN = PERF_MIN, GAP = 12; // trades on each side; win-rate points between the sides
-  const found = [];
-  const side = (list) => ({ n: list.length, wr: computeStats(list).winRate, avg: computeStats(list).expectancy });
-  /** Compares `list` with `rest`: a finding when both are big enough and the win rates are `GAP` points apart. */
-  const compare = (title, name, list, rest, note) => {
-    if (list.length < MIN || rest.length < MIN) return;
-    const a = side(list), b = side(rest), gap = a.wr - b.wr;
-    if (Math.abs(gap) >= GAP) found.push({ title, name, a, b, gap, note });
+// ----- Insights: patterns the journal found. A card needs enough decided trades on both sides and a gap that luck rarely makes -----
+const INSIGHT_MIN = 20, INSIGHT_SIGMA = 3; // decided trades on each side; standard errors between the two sides
+
+/** How far apart two groups' win rates are, in standard errors (pooled): beyond 3, luck does that about once in 370 comparisons.
+ *  Takes two { wins, losses }; null when a side has too few decided trades to say. */
+function winRateGap(a, b) {
+  const na = a.wins + a.losses, nb = b.wins + b.losses;
+  if (na < INSIGHT_MIN || nb < INSIGHT_MIN) return null;
+  const p = (a.wins + b.wins) / (na + nb), se = Math.sqrt(p * (1 - p) * (1 / na + 1 / nb));
+  return se ? (a.wins / na - b.wins / nb) / se : 0;
+}
+
+/** The patterns in a journal, the surest first: [{ title, name, a, b, z, note }] with both sides as { n, wr, avg }. A trade copied to several
+ *  accounts is one decision: counted for each account, a journal would look surer than it is. */
+function insightsOf(all) {
+  const trades = onceEach(all), found = [];
+  const side = (list) => { const { wins, losses, winRate, expectancy } = computeStats(list); return { n: list.length, wins, losses, wr: winRate, avg: expectancy }; };
+  const compare = (title, name, list, rest, note, way = 0) => {
+    const a = side(list), b = side(rest), z = winRateGap(a, b);
+    // a "best" must win more often and a "weakest" less often than the rest, or the card argues with itself
+    if (z !== null && Math.abs(z) >= INSIGHT_SIGMA && (!way || Math.sign(z) === way)) found.push({ title, name, a, b, z, note });
   };
   const extremes = (groups, best, worst, restLabel) => {
-    const ok = groups.filter((g) => g.list.length >= MIN && trades.length - g.list.length >= MIN).sort((x, y) => y.expectancy - x.expectancy);
+    const ok = groups.filter((g) => g.wins + g.losses >= INSIGHT_MIN).sort((x, y) => y.expectancy - x.expectancy);
     if (ok.length < 2) return;
-    const rest = (g) => trades.filter((t) => !g.list.includes(t));
-    compare(best, g0(ok[0]), ok[0].list, rest(ok[0]), restLabel); compare(worst, g0(ok[ok.length - 1]), ok[ok.length - 1].list, rest(ok[ok.length - 1]), restLabel);
+    const rest = (g) => { const own = new Set(g.list); return trades.filter((t) => !own.has(t)); };
+    const first = ok[0], last = ok[ok.length - 1];
+    compare(best, first.name, first.list, rest(first), restLabel, 1);
+    compare(worst, last.name, last.list, rest(last), restLabel, -1);
   };
-  const g0 = (g) => g.name;
   const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   extremes(groupStats(trades, (t) => tx(DAYS[new Date(`${t.date}T12:00:00`).getDay()])), 'Your best weekday', 'Your weakest weekday', 'on other days');
   extremes(groupStats(trades.filter((t) => tradeSession(t.date, t.time)), (t) => tx(tradeSession(t.date, t.time))), 'Your best session', 'Your weakest session', 'in other sessions');
-  extremes(groupStats(trades, (t) => (t.setups || []).length ? t.setups : []).map((g) => ({ ...g, name: g.name })), 'Your best setup', 'Your weakest setup', 'on other setups');
+  extremes(groupStats(trades, (t) => t.setups || []), 'Your best setup', 'Your weakest setup', 'on other setups');
   const longs = trades.filter((t) => t.direction === 'long'), shorts = trades.filter((t) => t.direction === 'short');
-  if (longs.length >= MIN && shorts.length >= MIN) { const l = side(longs), sh = side(shorts); if (Math.abs(l.wr - sh.wr) >= GAP) compare('Your stronger side', tx(l.wr > sh.wr ? 'Long' : 'Short'), l.wr > sh.wr ? longs : shorts, l.wr > sh.wr ? shorts : longs, 'on the other side'); }
+  if (side(longs).wr > side(shorts).wr) compare('Your stronger side', tx('Long'), longs, shorts, 'on the other side');
+  else compare('Your stronger side', tx('Short'), shorts, longs, 'on the other side');
   compare('Trades with a mistake', tx('With a mistake'), trades.filter((t) => (t.mistakes || []).length), trades.filter((t) => !(t.mistakes || []).length), 'without one');
   compare('Trades that broke the plan', tx('Off plan'), trades.filter((t) => t.followedPlan === false), trades.filter((t) => t.followedPlan === true), 'when it was kept');
   compare('Revenge trades', tx('Revenge trade'), trades.filter((t) => t.postLoss === 'revenge'), trades.filter((t) => t.postLoss !== 'revenge'), 'all other trades');
-  // winners cut short, losers carried
-  const w = trades.filter((t) => t.duration > 0 && netPnl(t) > 0), l = trades.filter((t) => t.duration > 0 && netPnl(t) < 0);
-  if (w.length >= MIN && l.length >= MIN) {
-    const aw = w.reduce((a, t) => a + t.duration, 0) / w.length, al = l.reduce((a, t) => a + t.duration, 0) / l.length;
-    if (al > aw * 1.5) found.push({ title: 'Losers are held longer', name: `${lqDur(al)} ${tx('vs')} ${lqDur(aw)}`, a: null, b: null, gap: 100, note: tx('Winners are closed faster than losers: the loss runs and the win is cut.') });
+  // winners cut short, losers carried: a few very long trades pull an average, so the logs of the times have to differ too
+  const held = (outcome) => trades.filter((t) => t.duration > 0 && vcOutcome(netPnl(t)) === outcome).map((t) => t.duration);
+  const w = held('win'), l = held('loss');
+  if (w.length >= INSIGHT_MIN && l.length >= INSIGHT_MIN) {
+    const mean = (xs) => sum(xs) / xs.length, logs = (xs) => { const v = xs.map(Math.log), m = mean(v); return { m, e: sum(v.map((x) => (x - m) ** 2)) / (v.length - 1) / v.length }; };
+    const aw = mean(w), al = mean(l), lw = logs(w), ll = logs(l), z = (ll.m - lw.m) / (Math.sqrt(lw.e + ll.e) || 1e-9);
+    if (al > aw * 1.5 && z >= INSIGHT_SIGMA) found.push({ title: 'Losers are held longer', name: `${lqDur(al)} ${tx('vs')} ${lqDur(aw)}`, a: null, b: null, z, note: tx('Winners are closed faster than losers: the loss runs and the win is cut.') });
   }
-  found.sort((x, y) => Math.abs(y.gap) - Math.abs(x.gap));
+  return found.sort((x, y) => Math.abs(y.z) - Math.abs(x.z));
+}
 
-  const head = root.createDiv({ cls: 'tvj-lq-an-controls' });
-  head.createDiv({ cls: 'tvj-lq-home-sub', text: tx('Patterns your journal found.') });
-  if (!found.length) { lqEmpty(root, 'lightbulb', 'No patterns have triggered yet', 'Each detector needs enough trades on both sides of a comparison before it will claim anything. Keep logging and they will start firing.'); return; }
+function lqAnInsights(root, { trades, cash }) {
+  const found = insightsOf(trades);
+  if (!found.length) { lqEmpty(root, 'lightbulb', 'Nothing stands out yet', 'A pattern shows only with 20 trades on each side and a gap that luck rarely makes. Most gaps are luck, so an empty page is normal.'); return; }
   const grid = root.createDiv({ cls: 'tvj-lq-home-grid tvj-lq-an-grid' });
   found.forEach((f, i) => {
     const c = lqCard(grid, f.title, i, 'tvj-lq-an-insight');
-    c.createDiv({ cls: `tvj-lq-home-num ${f.gap >= 0 ? 'is-up' : 'is-down'}`, text: f.name });
+    c.createDiv({ cls: `tvj-lq-home-num ${f.a && f.z >= 0 ? 'is-up' : 'is-down'}`, text: f.name });
     if (f.a) {
       c.createDiv({ cls: 'tvj-lq-home-sub', text: `${pct(f.a.wr)} ${tx('win rate')} · ${tx('avg')} ${cash(f.a.avg)} · ${f.a.n} ${tx(f.a.n === 1 ? 'trade' : 'trades')}` });
       c.createDiv({ cls: 'tvj-lq-home-sub', text: `${tx('vs')} ${pct(f.b.wr)} · ${tx('avg')} ${cash(f.b.avg)} · ${f.b.n} ${tx(f.b.n === 1 ? 'trade' : 'trades')} ${tx(f.note)}` });
     } else c.createDiv({ cls: 'tvj-lq-home-sub', text: f.note });
   });
+  root.createDiv({ cls: 'tvj-lq-home-sub', text: tx('Each card has 20 or more trades on both sides and a gap that luck rarely makes. A trade copied to several accounts counts once.') });
 }

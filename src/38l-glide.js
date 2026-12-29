@@ -31,7 +31,7 @@ function labGlide(plugin) {
     if (done) run = null; else window.requestAnimationFrame(step);
   };
   plugin.registerDomEvent(document, 'wheel', (e) => {
-    if (e.defaultPrevented || e.ctrlKey || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY) || labStill() || !isLiquid()) return;
+    if (e.defaultPrevented || e.ctrlKey || e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY) || labStill()) return;
     let page = e.target.closest && e.target.closest('.mod-root .view-content.tvj-dashboard');
     while (page && page.parentElement.closest('.view-content.tvj-dashboard')) page = page.parentElement.closest('.view-content.tvj-dashboard');
     const feel = LAB_SCROLL[labScrollFeel(page)];
@@ -73,7 +73,7 @@ function labFlowTargets(root) {
 function labFlow(view, root) {
   if (view.__visionFlow) view.__visionFlow.disconnect();
   view.__visionFlow = null;
-  if (!root || !root.isConnected || !root.matches('.tvj-dashboard') || !isLiquid() || labStill() || typeof IntersectionObserver !== 'function' || typeof MutationObserver !== 'function') return;
+  if (!root || !root.isConnected || !root.matches('.tvj-dashboard') || labStill() || typeof IntersectionObserver !== 'function' || typeof MutationObserver !== 'function') return;
   const io = new IntersectionObserver((entries) => {
     for (const entry of entries) if (entry.isIntersecting) {
       entry.target.classList.add('tvj-flow-in');
@@ -87,6 +87,7 @@ function labFlow(view, root) {
       const index = order++;
       if (observed.has(el) || !el.isConnected) continue;
       observed.add(el);
+      if (el.closest('[data-an-again]')) continue; // redrawn in place by a tap: it is already on the page
       const box = el.getBoundingClientRect(), page = root.getBoundingClientRect(), onScreen = box.bottom > page.top && box.top < page.bottom;
       // under the curtain, what is already on screen is simply there: the curtain is its entrance, and fading
       // blurred tiles in behind it dropped frames (most on Analytics)
@@ -104,7 +105,7 @@ function labFlow(view, root) {
     if (target) { target.classList.add('tvj-flow-in'); io.unobserve(target); }
   };
   root.addEventListener('focusin', onFocus);
-  const state = view.__visionFlow = { disconnect() { watch.disconnect(); io.disconnect(); root.removeEventListener('focusin', onFocus); } };
+  view.__visionFlow = { disconnect() { watch.disconnect(); io.disconnect(); root.removeEventListener('focusin', onFocus); } };
   if (!view.__visionFlowCleanup) {
     view.__visionFlowCleanup = true;
     view.register(() => { if (view.__visionFlow) view.__visionFlow.disconnect(); view.__visionFlow = null; });

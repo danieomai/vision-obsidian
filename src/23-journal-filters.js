@@ -4,12 +4,12 @@
 // from–to range for the numbers (net P&L, R, quantity, entry, exit); an empty field lets every trade through.
 
 const JOURNAL_CHOICES = ['symbol', 'side', 'result', 'grade', 'session', 'setup', 'mistake', 'reviewed', 'weekday', 'duration', 'sort'];
-/** the Journal's orders (LiquidJournal's Sort): '' newest first */
+/** the Journal's orders: '' newest first */
 const JOURNAL_SORTS = [['', 'Newest first'], ['old', 'Oldest first'], ['pnlHi', 'Highest P&L'], ['pnlLo', 'Lowest P&L'], ['gradeHi', 'Best grade'], ['gradeLo', 'Worst grade']];
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 /** The holding-time group a trade falls in (a DURATION_BUCKETS label), or '' without an exit time. */
 const durationLabel = (t) => (t.duration > 0 ? DURATION_BUCKETS.find(([, under]) => t.duration < under)[0] : '');
-/** The words a trade can be found by from Liquid's search box: symbol, account, side, playbook, grade and its tags. */
+/** The words a trade can be found by from the search box: symbol, account, side, playbook, grade and its tags. */
 const journalHaystack = (t) => [t.symbol, t.account, t.direction, t.playbook, t.grade, ...(t.setups || []), ...(t.confluences || []), ...(t.confirmations || []), ...(t.mistakes || []), ...(t.tags || [])].filter(Boolean).join(' ').toLowerCase();
 /** How cleanly a reviewed trade was played, 0–100: the plan kept and no mistakes is 100, each mistake costs 25 and a
  *  broken plan 40. Null until the trade is reviewed. */
@@ -42,9 +42,7 @@ function filterJournal(trades, f) {
     const pnl = netPnl(t), setups = t.setups || [], mistakes = t.mistakes || [];
     if (f.symbol && t.symbol !== f.symbol) return false;
     if (f.side && t.direction !== f.side) return false;
-    if (f.result === 'win' && !(pnl > 0.005)) return false;
-    if (f.result === 'loss' && !(pnl < -0.005)) return false;
-    if (f.result === 'even' && Math.abs(pnl) > 0.005) return false;
+    if (f.result && vcOutcome(pnl) !== f.result) return false;
     if (f.setup === '-' && setups.length) return false;
     if (f.setup && f.setup !== '-' && !setups.includes(f.setup)) return false;
     // '*': any mistake tagged; '-': none; else that one mistake
@@ -99,7 +97,7 @@ class JournalView extends ItemView {
     this.mode = 'trades'; // the list of trades, or the Daily page (plan → trade → review)
   }
   getViewType() { return JOURNAL_VIEW_TYPE; }
-  getDisplayText() { return isLiquid() ? tx('Journal') : txIn('tab', 'Trades'); }
+  getDisplayText() { return tx('Journal'); }
   getIcon() { return 'notebook-pen'; }
 
   async onOpen() {
@@ -121,25 +119,10 @@ class JournalView extends ItemView {
 
     const head = root.createDiv({ cls: 'tvj-head' });
     this.plugin.renderNav(head, JOURNAL_VIEW_TYPE);
-    root.toggleClass('tvj-lq-journal', isLiquid());
-    // Liquid has a journal page of its own: the Trade Journal header, four numbers, a glass toolbar and trade cards by day
-    if (isLiquid()) { this.renderLiquid(root, everyItem, allItems, groups, uncounted); this.drawDetail(root, everyItem, false); return; }
-    const actions = head.createDiv({ cls: 'tvj-options' });
-    newTradeButton(actions, this.app, this.plugin);
-    // Review (with how many wait), and one Share that holds the cards and the journal package
-    const waiting = this.plugin.getTrades(null, true).filter((x) => !x.trade.reviewed).length;
-    actions.createEl('button', { text: waiting ? `${tx('Review')} · ${waiting}` : tx('Review') }).addEventListener('click', () => new PendingTradeSuggest(this.app, this.plugin).open());
-    // Select: tick trades (or whole days) in the list and delete them together
-    actions.createEl('button', { text: tx(this.selecting ? 'Done' : 'Select'), cls: this.selecting ? 'is-on' : '' }).addEventListener('click', () => {
-      this.selecting = !this.selecting;
-      this.picked = new Set();
-      this.render();
-    });
-    const share = actions.createEl('button', { cls: 'tvj-share-key', attr: { 'aria-haspopup': 'menu' } });
-    setIcon(share.createSpan({ cls: 'tvj-share-icon' }), 'share-2');
-    share.createSpan({ text: tx('Share') });
-    this.shareMenu(share);
-    this.renderClassicRest(root, everyItem, allItems, groups, uncounted);
+    root.addClass('tvj-lq-journal');
+    // the Trade Journal header, four numbers, a glass toolbar and trade cards by day
+    this.renderLiquid(root, everyItem, allItems, groups, uncounted);
+    this.drawDetail(root, everyItem, false);
   }
 
   /** Populates an openSheet with icon + title + subtitle share choices. */
@@ -160,7 +143,7 @@ class JournalView extends ItemView {
       const latest = this.plugin.getTrades(null, true).map((x) => x.trade).sort(byTime).pop();
       this.fillShareSheet(sheet, close, [
         ['image', 'Trade card', 'Pick a trade to share as a card', () => new TradeShareSuggest(this.app, this.plugin, { preferredPath: this.detailPath }).open()],
-        ...(isLiquid() ? [['calendar', 'Share day', "A day's P&L card, or a week or month", () => new PeriodCardModal(this.app, this.plugin, this.accountScope, (latest && latest.date) || isoDay(new Date()), 'day').open()]] : []),
+        ['calendar', 'Share day', "A day's P&L card, or a week or month", () => new PeriodCardModal(this.app, this.plugin, this.accountScope, (latest && latest.date) || isoDay(new Date()), 'day').open()],
         ['calendar-range', 'Review card', 'A week or a range, for sharing', () => new ReviewCardModal(this.app, this.plugin, this.accountScope).open()],
         ['calendar-days', 'Month card', 'The month\'s calendar in R and dollars', () => new MonthCardModal(this.app, this.plugin, this.accountScope).open()],
         ['sparkles', 'Vision Wrapped', 'Your monthly story, archetype & share card', () => openVisionWrapped(this.plugin)],
@@ -183,88 +166,6 @@ class JournalView extends ItemView {
       menu.addItem((m) => m.setTitle(tx('Open note')).setIcon('file-text').onClick(() => this.plugin.openInSide(x.file)));
       menu.showAtMouseEvent(e);
     });
-  }
-
-  renderClassicRest(root, everyItem, allItems, groups, uncounted) {
-    // Trades or Daily: the page changes in one soft move while the pill glides across
-    const modes = [['trades', 'Trades'], ['daily', 'Daily']];
-    const switcher = root.createDiv({ cls: 'tvj-tabs tvj-journal-modes', attr: { role: 'tablist' } });
-    for (const [key, label] of modes) {
-      const on = key === this.mode;
-      withPill(switcher.createEl('button', { text: label, cls: `tvj-tab ${on ? 'is-active' : ''}`, attr: { role: 'tab', 'aria-selected': String(on) } }), on).addEventListener('click', () => {
-        if (!on) smoothly(() => { this.mode = key; this.render(); }, 'tab');
-      });
-    }
-    if (this.mode === 'daily') { this.renderDaily(root, everyItem.filter((x) => isCounted(x.trade)), groups); return; }
-
-    if (!everyItem.length) {
-      root.createEl('p', { text: 'No trades yet. Click "New trade" to write the first one, or to import trades from your platform.' });
-      return;
-    }
-
-    const filters = root.createDiv({ cls: 'tvj-filters' });
-    this.plugin.scopeSelect(filters, allItems.map((x) => x.trade), groups, this.accountScope, (v) => { this.accountScope = v; this.render(); }, { onAdd: (name) => { this.accountScope = `account:${name}`; this.render(); } });
-    this.plugin.renameAccountButton(filters, this.accountScope, (name) => { this.accountScope = `account:${name}`; this.render(); });
-    this.plugin.periodSelect(filters, allItems.map((x) => x.trade), this.period, (v) => { this.period = v; this.render(); });
-    // missed and backtested trades are listed on their own, so the totals above a list never mix them in
-    if (uncounted) {
-      const kind = filters.createEl('select', { cls: 'dropdown', attr: { 'aria-label': 'Which trades' } });
-      for (const [value, text] of [['', 'Trades taken'], ['missed', 'Missed trades'], ['backtest', 'Backtested trades'], ['all', 'All trades']]) kind.createEl('option', { value, text });
-      kind.value = this.kind;
-      kind.addEventListener('change', () => { this.kind = kind.value; rerender(this); });
-    }
-
-    const picked = new Set(filterScope(filterPeriod(allItems.map((x) => x.trade), this.period), this.accountScope, groups));
-    const items = allItems.filter((x) => picked.has(x.trade)).sort((a, b) => byTime(b.trade, a.trade));
-    const filterButton = filters.createEl('button', { cls: 'tvj-filter-toggle', attr: { 'aria-expanded': String(this.showFilters) } });
-    filterButton.addEventListener('click', () => { this.showFilters = !this.showFilters; rerender(this); });
-    const summary = filters.createSpan({ cls: 'tvj-muted' });
-    const adds = this.plugin.source === 'own' && !this.kind ? pyramidGroups(allItems.map((x) => x.trade)) : [];
-    if (adds.length) {
-      const hint = root.createDiv({ cls: 'tvj-options tvj-pyramid-hint' });
-      hint.createSpan({ cls: 'tvj-muted', text: `${adds.length} group(s) of trades closed together, like adds to one position.` });
-      hint.createEl('button', { text: 'Combine…' }).addEventListener('click', () => new PyramidModal(this.app, this.plugin).open());
-    }
-
-    if (this.showFilters) renderTradeFilters(this, root, items.map((x) => x.trade), () => draw());
-    // only the list redraws while filtering, so a box being typed in keeps its focus
-    const kpis = root.createDiv({ cls: 'tvj-journal-kpis' });
-    const list = root.createDiv();
-    // the trades shown, in four numbers: net P&L, win rate (wins / losses), average win against loss, profit factor
-    const kpiRow = (st) => {
-      kpis.empty();
-      if (!st.trades) return;
-      const head = kpis.createDiv({ cls: 'tvj-section-head' });
-      head.createDiv({ cls: 'tvj-section-title', text: 'Performance' });
-      const row = kpis.createDiv({ cls: 'tvj-tiles' });
-      const tile = (label, value, sub, cls) => {
-        const el = row.createDiv({ cls: 'tvj-tile' });
-        el.createDiv({ cls: 'tvj-tile-label', text: label });
-        fitValue(el.createDiv({ cls: `tvj-tile-value ${cls || ''}`, text: value }));
-        if (sub) el.createDiv({ cls: 'tvj-tile-sub', text: sub });
-      };
-      tile('Net P&L', signedMoney(Math.round(st.net * 100) / 100), `${st.trades} ${st.trades === 1 ? 'trade' : 'trades'}`, pnlClass(st.net));
-      tile('Win rate', `${st.winRate.toFixed(1)}%`, `${st.wins}W / ${st.losses}L`);
-      tile('Avg win / loss', st.wins && st.losses ? (st.avgWin / -st.avgLoss).toFixed(2) : '—', `${money(Math.round(st.avgWin))} / ${money(Math.round(st.avgLoss))}`);
-      tile('Profit factor', st.profitFactor === null ? '—' : st.profitFactor.toFixed(2), 'gross profit ÷ gross loss');
-    };
-    const draw = () => {
-      const shown = filterJournal(items.map((x) => x.trade), this.filter);
-      const keep = new Set(shown);
-      const st = computeStats(shown);
-      const n = journalFilterCount(this.filter);
-      filterButton.setText(n ? `${tx('Filters')} · ${n}` : tx('Filters'));
-      filterButton.toggleClass('is-on', n > 0);
-      const left = shown.filter((t) => !isCounted(t)).length;
-      const aside = this.kind === 'all' ? (left ? ` · ${left} ${tx('not counted')}` : '') : this.kind ? ` · ${tx('not counted in your stats')}` : '';
-      // the Performance row has the numbers; the line beside Filters only says what is filtered out or set aside
-      summary.setText((n ? `${st.trades} of ${items.length} trades` : '') + (n ? aside : aside.replace(/^ · /, '')));
-      if (this.filterResultButton && this.filterResultButton.isConnected) this.filterResultButton.setText(`${tx('Show')} ${shown.length} ${tx(shown.length === 1 ? 'trade' : 'trades')}`);
-      kpiRow(st);
-      list.empty();
-      this.renderList(list, sortJournal(items.filter((x) => keep.has(x.trade)), this.filter.sort), items.length);
-    };
-    draw();
   }
 
   /** The Daily page: today as plan → trade → review, the days before it, and the streak, the month, this week and
@@ -310,7 +211,7 @@ class JournalView extends ItemView {
     const dateEl = when.createDiv({ cls: 'tvj-daily-date' });
     const parts = /^(\d+)\s+(.+)$/.exec(dateText);
     if (parts) { dateEl.appendText(`${parts[1]} `); dateEl.createEl('em', { cls: 'tvj-accent-word', text: parts[2] }); } else dateEl.setText(dateText);
-    when.createDiv({ cls: 'tvj-muted', text: nySessionText(nySession()) });
+    when.createDiv({ cls: 'tvj-muted', text: nySessionText(nySession(new Date(), (plugin.settings.calendarCache || {}).events)) });
     const sofar = top.createDiv({ cls: 'tvj-daily-sofar' });
     sofar.createDiv({ cls: 'tvj-section-title', text: 'Today so far' });
     sofar.createDiv({ cls: `tvj-daily-pnl ${now.count ? (pnlClass(now.pnl)) : ''}`, text: now.count ? signed(now.pnl) : '$0' });
@@ -413,7 +314,7 @@ class JournalView extends ItemView {
     for (const week of monthGrid(month)) for (const d of week) {
       if (!d) { grid.createDiv(); continue; }
       const day = byDate.get(d) || [];
-      const pnl = sum(day.map(netPnl));
+      const pnl = sumPnl(day);
       const cell = grid.createEl('button', { cls: `tvj-daily-cal-day${d === today ? ' is-today' : ''}${day.length ? (pnl < 0 ? ' is-neg' : ' is-pos') : ''}`, text: String(Number(d.slice(8))), attr: { 'aria-label': day.length ? `${d} · ${signed(pnl)}` : d } });
       if (notes.has(d) ? state(d).reviewed : noted.has(d)) cell.createSpan({ cls: 'tvj-daily-cal-dot' });
       cell.addEventListener('click', () => open(d));
@@ -433,27 +334,25 @@ class JournalView extends ItemView {
       col.createDiv({ cls: `tvj-daily-wd-pnl ${s.count ? (pnlClass(s.pnl)) : 'tvj-muted'}`, text: s.count ? signed(Math.round(s.pnl)) : '—' });
     }
     wc.createDiv({ cls: 'tvj-muted tvj-daily-foot', text: 'Bars: planned, traded, reviewed.' });
-    if (isLiquid()) vkButton(wc, tx('Weekly review'), () => smoothly(() => { this.mode = 'weekly'; this.weekStart = weekMonday(today); this.render(); }, 'tab'), { kind: 'quiet' });
+    vkButton(wc, tx('Weekly review'), () => smoothly(() => { this.mode = 'weekly'; this.weekStart = weekMonday(today); this.render(); }, 'tab'), { kind: 'quiet' });
 
     // what your days say: the days you planned or reviewed, against the days you did not (needs a few of each)
-    if (isLiquid()) {
-      const tradedDays = [...byDate.keys()].filter((d) => d < today || d === today);
-      const avgOf = (ds) => (ds.length ? sum(ds.map((d) => sum(byDate.get(d).map(netPnl)))) / ds.length : null);
-      const rows = [['Planned days', 'Unplanned days', (d) => state(d).planned], ['Reviewed days', 'Unreviewed days', (d) => state(d).reviewed]]
-        .map(([yes, no, pick]) => ({ yes, no, a: tradedDays.filter((d) => notes.has(d) && pick(d)), b: tradedDays.filter((d) => notes.has(d) ? !pick(d) : true) }))
-        .filter((r) => r.a.length >= 3 && r.b.length >= 3);
-      const dc = rail.createDiv({ cls: 'tvj-card tvj-daily-says' });
-      dc.createDiv({ cls: 'tvj-section-title', text: tx('What your days say') });
-      if (!rows.length) dc.createDiv({ cls: 'tvj-muted', text: tx('Plan and review a few more days, and this shows what moves your P&L: planning, your head, your feelings, a broken rule.') });
-      for (const r of rows) {
-        const a = avgOf(r.a), b = avgOf(r.b);
-        const line = dc.createDiv({ cls: 'tvj-daily-says-row' });
-        line.createDiv({ text: tx(r.yes) }); line.createDiv({ cls: `tvj-lq-money ${pnlClass(a)}`, text: signed(a) });
-        const line2 = dc.createDiv({ cls: 'tvj-daily-says-row' });
-        line2.createDiv({ cls: 'tvj-muted', text: tx(r.no) }); line2.createDiv({ cls: `tvj-lq-money ${pnlClass(b)}`, text: signed(b) });
-      }
-      dc.createDiv({ cls: 'tvj-muted tvj-daily-foot', text: tx('Average day, on days you traded.') });
+    const tradedDays = [...byDate.keys()].filter((d) => d < today || d === today);
+    const avgOf = (ds) => (ds.length ? sum(ds.map((d) => sum(byDate.get(d).map(netPnl)))) / ds.length : null);
+    const rows = [['Planned days', 'Unplanned days', (d) => state(d).planned], ['Reviewed days', 'Unreviewed days', (d) => state(d).reviewed]]
+      .map(([yes, no, pick]) => ({ yes, no, a: tradedDays.filter((d) => notes.has(d) && pick(d)), b: tradedDays.filter((d) => notes.has(d) ? !pick(d) : true) }))
+      .filter((r) => r.a.length >= 3 && r.b.length >= 3);
+    const dc = rail.createDiv({ cls: 'tvj-card tvj-daily-says' });
+    dc.createDiv({ cls: 'tvj-section-title', text: tx('What your days say') });
+    if (!rows.length) dc.createDiv({ cls: 'tvj-muted', text: tx('Plan and review a few more days, and this shows what moves your P&L: planning, your head, your feelings, a broken rule.') });
+    for (const r of rows) {
+      const a = avgOf(r.a), b = avgOf(r.b);
+      const line = dc.createDiv({ cls: 'tvj-daily-says-row' });
+      line.createDiv({ text: tx(r.yes) }); line.createDiv({ cls: `tvj-lq-money ${pnlClass(a)}`, text: signed(a) });
+      const line2 = dc.createDiv({ cls: 'tvj-daily-says-row' });
+      line2.createDiv({ cls: 'tvj-muted', text: tx(r.no) }); line2.createDiv({ cls: `tvj-lq-money ${pnlClass(b)}`, text: signed(b) });
     }
+    dc.createDiv({ cls: 'tvj-muted tvj-daily-foot', text: tx('Average day, on days you traded.') });
 
     // a lesson from you: what your last review said to focus on, back before you trade
     const last = pastDays.map((d) => [d, state(d)]).find(([, s]) => s.lesson);
@@ -465,148 +364,13 @@ class JournalView extends ItemView {
     } else lc.createDiv({ cls: 'tvj-muted', text: 'Write what to focus on when you review a day. It comes back here before you trade.' });
   }
 
-  /** The trade table for the trades that passed the filters. */
-  renderList(root, items, total) {
-    if (!items.length) {
-      root.createEl('p', { text: total ? 'No trades match these filters.' : 'No trades in this account and period.' });
-      return;
-    }
-    if (this.selecting) this.selectBar(root, items);
-    // columns marked optional are hidden when the pane is narrow (see the container queries in styles.css)
-    const OPT = 'tvj-col-opt';
-    const table = root.createDiv({ cls: 'tvj-card tvj-scroll' }).createEl('table', { cls: 'tvj-table' });
-    const hr = table.createEl('thead').createEl('tr');
-    const SLIM = 'tvj-col-slim'; // hidden only in a very narrow pane; the symbol then shows under the date
-    // the R column only when a trade in the list has a stop to measure R from
-    const showR = items.some((x) => rMultiple(x.trade) !== null);
-    for (const [h, cls] of [['Time', ''], ['Symbol', SLIM], ['Side', 'tvj-col-side'], ['Entry', OPT], ['Exit', OPT], ['Qty', OPT], ['Account', OPT], ['Setup', OPT], ['Net P&L', ''], ...(showR ? [['R', SLIM]] : []), ['', '']]) hr.createEl('th', { text: h, cls });
-    const body = table.createEl('tbody');
-    // each day opens with a quiet row of its own: the date, how many trades and how they went, the day's net; a
-    // click opens that day's review
-    const byDay = new Map();
-    for (const { trade } of items) {
-      const d = byDay.get(trade.date) || { n: 0, w: 0, l: 0, net: 0 };
-      const p = netPnl(trade);
-      d.n++; d.net += p; if (p > 0) d.w++; else if (p < 0) d.l++;
-      byDay.set(trade.date, d);
-    }
-    const columns = hr.children.length;
-    let day = null;
-    // a long journal is drawn a page at a time: the first rows at once, the next ones as the end comes near (or on
-    // "Show more"), so a redraw stays quick with thousands of trades
-    const PAGE = onPhone() ? 60 : 150; // a phone draws fewer at a time
-    let shown = 0, more = null;
-    const nextPage = () => {
-      if (more) { more.remove(); more = null; }
-      const to = Math.min(items.length, shown + PAGE);
-      for (const x of items.slice(shown, to)) addRow(x);
-      shown = to;
-      if (shown >= items.length) return;
-      more = body.createEl('tr', { cls: 'tvj-more-row' });
-      const button = more.createEl('td', { attr: { colspan: String(columns) } }).createEl('button', { cls: 'tvj-more', text: 'Show more trades' });
-      button.addEventListener('click', nextPage);
-      if (typeof IntersectionObserver === 'function') {
-        const seen = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) { seen.disconnect(); if (button.isConnected) nextPage(); } }, { root: root.closest('.tvj-dashboard'), rootMargin: '800px 0px' });
-        seen.observe(button);
-      }
-    };
-    const addRow = (x) => {
-      const t = x.trade;
-      if (t.date !== day) {
-        day = t.date;
-        const d = byDay.get(day);
-        const d0 = day;
-        const head = body.createEl('tr', { cls: 'tvj-day-row', attr: { title: tx('Open this day\'s review') } });
-        const cell = head.createEl('td', { attr: { colspan: String(columns) } });
-        const line = cell.createDiv({ cls: 'tvj-day-line' });
-        const when = new Date(`${day}T12:00:00`);
-        line.createSpan({ cls: 'tvj-day-date', text: when.toLocaleDateString(LANG === 'vi' ? 'vi-VN' : 'en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) });
-        line.createSpan({ cls: 'tvj-muted', text: `${d.n} ${tx(d.n === 1 ? 'trade' : 'trades')} · ${d.w}W / ${d.l}L` });
-        line.createSpan({ cls: `tvj-day-net ${pnlClass(d.net)}`, text: money(Math.round(d.net * 100) / 100) });
-        line.createSpan({ cls: 'tvj-day-open', text: tx('Day review →') });
-        if (this.selecting) {
-          const ofDay = items.filter((y) => y.trade.date === d0);
-          head.setAttribute('title', tx('Select this day\'s trades'));
-          head.addEventListener('click', () => {
-            const all = ofDay.every((y) => this.picked.has(y.file.path));
-            for (const y of ofDay) { if (all) this.picked.delete(y.file.path); else this.picked.add(y.file.path); }
-            this.syncPicked(root, items);
-          });
-        } else head.addEventListener('click', () => new DayReviewModal(this.app, this.plugin, d0, this.accountScope).open());
-      }
-      const r = rMultiple(t);
-      const tr = body.createEl('tr', { cls: 'tvj-pick' });
-      tr.title = specLine(t, r, tx(t.direction === 'long' ? 'Long' : 'Short'));
-      const when = tr.createEl('td', { cls: 'tvj-nowrap' });
-      if (this.selecting) {
-        tr.dataset.path = x.file.path;
-        const box = when.createEl('input', { type: 'checkbox', cls: 'tvj-pick-box', attr: { 'aria-label': 'Select this trade' } });
-        box.checked = this.picked.has(x.file.path);
-        tr.toggleClass('is-picked', box.checked);
-        box.addEventListener('click', (e) => e.stopPropagation());
-        box.addEventListener('change', () => { if (box.checked) this.picked.add(x.file.path); else this.picked.delete(x.file.path); this.syncPicked(root, items); });
-      }
-      when.createDiv({ cls: 'tvj-row-time', text: t.time || '—' });
-      const sub = when.createDiv({ cls: 'tvj-tile-sub tvj-only-slim' });
-      sub.createSpan({ text: t.symbol });
-      tr.createEl('td', { text: t.symbol, cls: SLIM });
-      const side = tr.createEl('td');
-      side.createSpan({ text: t.direction, cls: `tvj-side ${t.direction === 'long' ? 'is-long' : 'is-short'}` });
-      if (!isCounted(t)) side.createSpan({ cls: `tvj-kind is-${t.kind}`, text: TRADE_KINDS[t.kind], attr: { title: isLiquid() ? 'Not counted in your P&L or accounts' : 'Not counted in your P&L, accounts or rank' } });
-      const legs = t.entries || [];
-      const entryCell = tr.createEl('td', { text: t.pnlOnly ? '—' : shownPrice(t.entry, t), cls: OPT });
-      if (legs.length > 1) entryCell.createSpan({ cls: 'tvj-pyramid', text: `×${legs.length}`, attr: { title: legs.map((e) => legText(e, t)).join('\n'), 'aria-label': `${legs.length} entries` } });
-      const outs = t.exits || [];
-      const exitCell = tr.createEl('td', { text: t.pnlOnly ? '—' : shownPrice(t.exit, t), cls: OPT });
-      if (outs.length > 1) exitCell.createSpan({ cls: 'tvj-pyramid', text: `×${outs.length}`, attr: { title: outs.map((e) => legText(e, t)).join('\n'), 'aria-label': `${outs.length} exits` } });
-      tr.createEl('td', { text: t.pnlOnly ? '—' : String(t.qty), cls: OPT });
-      const acct = tr.createEl('td', { cls: OPT });
-      if (t.account) acct.createSpan({ cls: 'tvj-acct-dot', attr: { style: `--tvj-acct: ${accountTone(t.account)}`, 'aria-hidden': 'true' } });
-      acct.appendText(t.account || '—');
-      tr.createEl('td', { text: (t.setups || []).join(', ') || '—', cls: OPT });
-      tr.createEl('td', { text: money(netPnl(t)), cls: pnlClass(netPnl(t)) });
-      if (showR) tr.createEl('td', { text: rLabel(r), cls: SLIM });
-      const cell = tr.createEl('td', { cls: 'tvj-actions' });
-      cell.createEl('button', { text: '✎', attr: { 'aria-label': 'Edit this trade' } }).addEventListener('click', (e) => {
-        e.stopPropagation();
-        new NewTradeModal(this.app, this.plugin, x).open();
-      });
-      if (!isLiquid()) cell.createEl('button', { text: 'Card', attr: { 'aria-label': 'P&L card of this trade' } }).addEventListener('click', (e) => {
-        e.stopPropagation();
-        new TradeCardModal(this.app, this.plugin, x).open();
-      });
-      const hasChart = !!this.plugin.chartPath(x.file);
-      cell.createEl('button', { text: hasChart ? 'Chart' : 'Draw', attr: { 'aria-label': hasChart ? 'Open the Excalidraw chart' : 'Draw an Excalidraw chart' } }).addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.plugin.openChart(x.file);
-      });
-      if (t.reviewed) cell.createSpan({ cls: 'tvj-done', text: '✓', attr: { 'aria-label': 'Reviewed' } });
-      else {
-        cell.createEl('button', { text: 'Review', cls: 'tvj-review-now' }).addEventListener('click', (e) => {
-          e.stopPropagation();
-          new ReviewModal(this.app, this.plugin, x).open();
-        });
-      }
-      if (this.selecting) {
-        for (const b of cell.querySelectorAll('button')) b.remove();
-        tr.addEventListener('click', () => {
-          if (this.picked.has(x.file.path)) this.picked.delete(x.file.path); else this.picked.add(x.file.path);
-          this.syncPicked(root, items);
-        });
-      } else {
-        tr.addEventListener('click', () => this.plugin.openInSide(x.file));
-        this.bindTradeMenu(tr, x);
-      }
-    };
-    nextPage();
-  }
-
-  /** Liquid's journal page: "Trade Journal" and how many are logged, the Trades/Daily switch and Log trade; then
+  /** The journal page: "Trade Journal" and how many are logged, the Trades/Daily switch and Log trade; then
    *  Performance in four glass tiles (with Hide P&L), a toolbar (Filters, Combine, Select, Share, search, cards or
    *  rows) and the trades by day as cards or slim rows. */
   renderLiquid(root, everyItem, allItems, groups, uncounted) {
     const daily = this.mode === 'daily', weekly = this.mode === 'weekly';
     root.toggleClass('tvj-lq-hide-pnl', false); // one switch only, on <body>
+    if (!daily && !weekly && typeof renderVibeJournal === 'function' && renderVibeJournal(this, root, everyItem, allItems, groups, uncounted)) return;
     const top = root.createDiv({ cls: 'tvj-lq-pagehead' });
     const words = top.createDiv({ cls: 'tvj-lq-pagehead-words' });
     words.createDiv({ cls: 'tvj-lq-pagetitle', text: tx(weekly ? 'Weekly Journal' : daily ? 'Daily Journal' : 'Journal') });
@@ -723,8 +487,8 @@ class JournalView extends ItemView {
     draw();
   }
 
-  /** Liquid's trades, a day at a time: the day's line (date, how many, the day's net, its review), then each trade as
-   *  a glass card (or a slim row). Drawn a page at a time, like the table. */
+  /** The trades, a day at a time: the day's line (date, how many, the day's net, its review), then each trade as
+   *  a glass card (or a slim row). Drawn a page at a time. */
   renderLiquidList(root, items, total) {
     if (!items.length) {
       root.createDiv({ cls: 'tvj-card tvj-lq-empty tvj-muted', text: tx(total ? 'No trades match these filters.' : 'No trades in this account and period.') });
@@ -733,7 +497,7 @@ class JournalView extends ItemView {
     if (this.selecting) this.selectBar(root, items);
     const rows = this.lqView === 'rows';
     const byDay = new Map();
-    for (const { trade } of items) { const d = byDay.get(trade.date) || { n: 0, net: 0 }; d.n++; d.net += netPnl(trade); byDay.set(trade.date, d); }
+    for (const { trade } of items) { const d = byDay.get(trade.date) || { n: 0, net: 0 }; d.n++; d.net = toCent(d.net + netPnl(trade)); byDay.set(trade.date, d); }
     const loc = LANG === 'vi' ? 'vi-VN' : 'en-US';
     const signed = (n) => `${n > 0 ? '+' : ''}${money(Math.round(n * 100) / 100)}`;
     let day = null, group = null, shown = 0, more = null;
@@ -978,7 +742,7 @@ class JournalView extends ItemView {
     if (!picked.length) return;
     const n = picked.length;
     if (!(await labAsk(LANG === 'vi' ? `Xoá ${n} lệnh? Các ghi chú sẽ vào thùng rác.` : `Delete ${n} ${n === 1 ? 'trade' : 'trades'}? The notes go to the trash.`, { yes: labSay('Delete trades', 'Xoá lệnh') }))) return;
-    for (const x of picked) if (this.app.vault.getAbstractFileByPath(x.file.path)) await this.app.vault.trash(x.file, true);
+    for (const x of picked) if (this.app.vault.getAbstractFileByPath(x.file.path)) await toTrash(this.app, x.file);
     this.picked = new Set();
     this.selecting = false;
     notify(LANG === 'vi' ? `Đã xoá ${n} lệnh.` : `Deleted ${n} ${n === 1 ? 'trade' : 'trades'}.`);
@@ -1023,7 +787,7 @@ function renderTradeFilters(view, root, trades, draw, opts = {}) {
   backdrop.addEventListener('click', (e) => {
     if (e.target === backdrop) leave();
   });
-  const grip = sheet.createDiv({ cls: 'tvj-filter-grip', attr: { 'aria-hidden': 'true' } });
+  sheet.createDiv({ cls: 'tvj-filter-grip', attr: { 'aria-hidden': 'true' } });
   const head = sheet.createDiv({ cls: 'tvj-filter-head' });
   const title = head.createDiv();
   title.createDiv({ cls: 'tvj-filter-eyebrow', text: tx('Filters') });
@@ -1051,7 +815,7 @@ function renderTradeFilters(view, root, trades, draw, opts = {}) {
     const choice = (label, key, options, { segmented = false, allLabel = 'All' } = {}) => {
       if (f[key] && !options.some(([v]) => v === f[key])) options.push([f[key], f[key]]); // kept when the period changes
       const box = field(label);
-      if (segmented && isLiquid()) {
+      if (segmented) {
         const all = [['', allLabel], ...options];
         const on = all.find(([v]) => String(f[key]) === String(v));
         const row = vkTabs(box, all.map(([v, text]) => [String(v), tx(text)]), on ? String(on[0]) : undefined, (k) => {
@@ -1096,16 +860,14 @@ function renderTradeFilters(view, root, trades, draw, opts = {}) {
     const days = field('Weekdays').createDiv({ cls: 'tvj-jf-days', attr: { role: 'group' } });
     const picked = new Set(String(f.weekday || '').split(',').filter(Boolean));
     for (const d of WEEKDAYS.slice(1).concat(WEEKDAYS[0])) {
-      const LQ = isLiquid();
       const flip = () => {
         if (picked.has(d)) picked.delete(d); else picked.add(d);
         f.weekday = WEEKDAYS.filter((x) => picked.has(x)).join(',');
-        if (LQ) vkToggleSet(key, picked.has(d)); else { key.toggleClass('is-on', picked.has(d)); key.setAttribute('aria-pressed', String(picked.has(d))); }
+        vkToggleSet(key, picked.has(d));
         draw();
       };
-      // Vision: the kit's tap-on-and-off chip; Classic keeps the old one
-      const key = LQ ? vkToggle(days, tx(d), picked.has(d), flip) : days.createEl('button', { cls: `tvj-chip${picked.has(d) ? ' is-on' : ''}`, text: tx(d), attr: { 'aria-pressed': String(picked.has(d)) } });
-      if (!LQ) key.addEventListener('click', flip);
+      // the kit's tap-on-and-off chip
+      const key = vkToggle(days, tx(d), picked.has(d), flip);
     }
     choice('Held for', 'duration', DURATION_BUCKETS.map(([label]) => [label, label]));
     for (const [key, label] of JOURNAL_RANGES) {
@@ -1131,16 +893,15 @@ function renderTradeFilters(view, root, trades, draw, opts = {}) {
     if (settings) {
       const saved = Array.isArray(settings.savedFilters) ? settings.savedFilters : (settings.savedFilters = []);
       const box = field('Saved filters').createDiv({ cls: 'tvj-jf-saved' });
-      const LQ = isLiquid();
       for (const item of saved) {
-        const chip = LQ ? vkChip(box, '') : box.createDiv({ cls: 'tvj-chip tvj-jf-saved-chip' });
-        if (LQ) chip.addClass('vk-jf-saved');
+        const chip = vkChip(box, '');
+        chip.addClass('vk-jf-saved');
         chip.createSpan({ text: item.name }).addEventListener('click', () => { view.filter = { ...emptyJournalFilter(), ...item.filter }; refreshSheet(); });
-        const x = chip.createEl('button', { cls: LQ ? 'vk-jf-saved-x' : 'tvj-jf-saved-x', attr: { 'aria-label': tx('Remove') } });
+        const x = chip.createEl('button', { cls: 'vk-jf-saved-x', attr: { 'aria-label': tx('Remove') } });
         setIcon(x, 'x');
         x.addEventListener('click', async () => { saved.splice(saved.indexOf(item), 1); await view.plugin.saveData(settings); refreshSheet(); });
       }
-      const save = LQ ? vkButton(box, tx('Save current filters'), null, { kind: 'secondary', cls: 'vk-jf-save' }) : box.createEl('button', { cls: 'tvj-chip tvj-jf-save', text: tx('Save current filters') });
+      const save = vkButton(box, tx('Save current filters'), null, { kind: 'secondary', cls: 'vk-jf-save' });
       save.disabled = !journalFilterCount(f) && !f.sort;
       save.addEventListener('click', async () => {
         const name = savedFilterName(f);

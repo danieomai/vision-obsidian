@@ -1,4 +1,4 @@
-// ---------- Liquid: your profile (the lobby, where the picture and name were set, is not in this look) ----------
+// ---------- your profile ----------
 // A round avatar at the end of the header bar opens this: change or remove your picture, edit your name and your line.
 
 /** what the share card can show, and what it shows until you change it */
@@ -82,12 +82,14 @@ class ProfileModal extends ThemedModal {
   }
 }
 
-/** The round avatar for the Liquid header bar: your picture, or your initial. */
+/** The round avatar for the header bar: your picture, or your initial. */
 function liquidAvatarButton(plugin, parent) {
   const file = plugin.avatarFile();
   const b = parent.createEl('button', { cls: `tvj-nav-avatar${file ? ' has-photo' : ''}`, attr: { 'aria-label': tx('Profile'), title: tx('Profile') } });
+  const name = String(plugin.settings.profileName || '').trim();
   if (file) b.createEl('img', { attr: { src: plugin.app.vault.getResourcePath(file), alt: '' } });
-  else b.createSpan({ text: String(plugin.settings.profileName || 'T').trim().slice(0, 1).toUpperCase() });
+  else if (name && name !== 'Trader') b.createSpan({ text: name.slice(0, 1).toUpperCase() });
+  else setIcon(b.createSpan(), 'user'); // no name yet: a person, not a lone "T" (of "Trader") that reads as a broken logo
   b.addEventListener('click', () => new ProfileModal(plugin.app, plugin).open());
   return b;
 }

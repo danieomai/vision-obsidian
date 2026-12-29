@@ -1,6 +1,6 @@
-// ---------- Liquid's Study Room: a quiet room to study trading in ----------
+// ---------- The Study Room: a quiet room to study trading in ----------
 //
-// Liquid gets a Study screen of its own, not the Lessons page restyled: course names across the top, a bar with
+// The Study screen: course names across the top, a bar with
 // search, New note, the time studied and Focus; an overview that lays out every course's parts and lessons; and a
 // page per course, part by part, in lesson order. Under the overview: study from a video or a trade, the week, the
 // day's line. Notes are plain Markdown in <folder>/Lessons (a folder per course, a folder in it per part).
@@ -18,13 +18,13 @@ function studyMinutesText(minutes) {
  *  video is true when the note studies a YouTube video. */
 function studyNoteFacts(text) {
   const src = String(text || '');
-  const front = src.match(/^---\n([\s\S]*?)\n---\n?/);
+  const front = src.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
   const body = front ? src.slice(front[0].length) : src;
   const video = /youtu\.?be/i.test(front ? front[1] : '') || /!\[[^\]]*\]\(https?:\/\/(www\.)?(youtube\.com|youtu\.be)\//i.test(body);
   const plain = body.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ').replace(/!\[\[[^\]]*\]\]/g, ' ').replace(/\[\[([^\]|]*\|)?([^\]]*)\]\]/g, '$2').replace(/[#>*_`~\-[\]()|]/g, ' ');
   const words = (plain.match(/[\p{L}\p{N}][\p{L}\p{N}'’.$%]*/gu) || []).length;
   let preview = '';
-  for (const raw of body.split('\n')) {
+  for (const raw of body.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line || /^#/.test(line) || /^!\[/.test(line) || /^---/.test(line) || /^```/.test(line)) continue;
     preview = line.replace(/^[-*+]\s+(\[.\]\s+)?/, '').replace(/^>\s*/, '').replace(/\[\[([^\]|]*\|)?([^\]]*)\]\]/g, '$2').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`]/g, '').trim();
@@ -84,7 +84,7 @@ function studyLevel(xp) {
 /** What the room knows about each note (read once and kept until the note changes): path → { mtime, words, preview, video }. */
 const STUDY_FACTS = new Map();
 
-/** The room: Liquid's Study screen. */
+/** The room: the Study screen. */
 LessonsView.prototype.renderRoom = function renderRoom(root) {
   const settings = this.plugin.settings;
   const today = isoDay(new Date());
@@ -182,7 +182,6 @@ LessonsView.prototype.renderRoom = function renderRoom(root) {
   addCourse.removeAttribute('role');
 
   const desk = root.createDiv({ cls: 'tvj-lq-room-desk' });
-  const loc = LANG === 'vi' ? 'vi-VN' : 'en-US';
 
   // one lesson: its study mark, number and title; a preview only where the list is a search or the latest notes
   const lessonRow = (parent, file, { preview = false, where = '' } = {}) => {
@@ -432,7 +431,7 @@ LessonsView.prototype.renderRoom = function renderRoom(root) {
   const stale = all.filter((f) => f.extension === 'md' && !/\.excalidraw$/i.test(f.basename) && (STUDY_FACTS.get(f.path) || {}).mtime !== f.stat.mtime);
   if (stale.length) {
     Promise.all(stale.map(async (f) => {
-      try { STUDY_FACTS.set(f.path, { mtime: f.stat.mtime, ...studyNoteFacts(await this.app.vault.cachedRead(f)) }); } catch (e) { /* unreadable: left out */ }
+      try { STUDY_FACTS.set(f.path, { mtime: f.stat.mtime, ...studyNoteFacts(await this.app.vault.cachedRead(f)) }); } catch { /* unreadable: left out */ }
     })).then(() => {
       if (!desk.isConnected) return;
       if ((this.roomSearch || '').trim() || course) drawDesk();

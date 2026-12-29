@@ -21,7 +21,7 @@ function soundCloudWidget(frame, win = window) {
     if (!frame.isConnected) { win.removeEventListener('message', listen); return; } // that player is gone
     if (e.source !== frame.contentWindow || e.origin !== SC_ORIGIN) return;
     let msg;
-    try { msg = typeof e.data === 'string' ? JSON.parse(e.data) : e.data; } catch (err) { return; }
+    try { msg = typeof e.data === 'string' ? JSON.parse(e.data) : e.data; } catch { return; }
     if (!msg || typeof msg.method !== 'string') return;
     // the player says it is ready each time it loads: the events are asked for (again)
     if (msg.method === SC_EVENTS.READY) for (const name of events.keys()) if (name !== SC_EVENTS.READY) send('addEventListener', name);
@@ -126,6 +126,52 @@ function plainLyricLines(text) {
   }
   while (out.length && !out[out.length - 1].text) out.pop();
   return out;
+}
+
+// Synced lyrics already found, kept for the next time the song plays (the newest 300 songs), so its words are there at once
+// and without a connection. In the app's own IndexedDB: the same on a computer and a phone, and nothing to sync.
+const LYRICS_KEPT = 300;
+let lyricsOpen = null;
+/** The database, opened once; null where there is none (then lyrics are only kept while Obsidian is open). */
+function lyricsDb() {
+  if (!window.indexedDB) return Promise.resolve(null);
+  lyricsOpen = lyricsOpen || new Promise((resolve) => {
+    const ask = window.indexedDB.open('truevision-journal-lyrics', 1);
+    ask.onupgradeneeded = () => ask.result.createObjectStore('songs', { keyPath: 'key' }).createIndex('at', 'at');
+    ask.onsuccess = () => { ask.result.onversionchange = () => { ask.result.close(); lyricsOpen = null; }; resolve(ask.result); };
+    ask.onerror = () => resolve(null);
+  });
+  return lyricsOpen;
+}
+/** The lines kept for a song, or null. */
+async function keptLyrics(key) {
+  try {
+    const db = await lyricsDb();
+    if (!db) return null;
+    const row = await new Promise((resolve, reject) => { const ask = db.transaction('songs').objectStore('songs').get(key); ask.onsuccess = () => resolve(ask.result); ask.onerror = () => reject(ask.error); });
+    return row && Array.isArray(row.lines) && row.lines.length ? row.lines : null;
+  } catch {
+    return null;
+  }
+}
+/** Keeps a song's lines, and lets the oldest go past the newest 300. */
+async function keepLyrics(key, lines) {
+  try {
+    const db = await lyricsDb();
+    if (!db) return;
+    await new Promise((resolve, reject) => {
+      const work = db.transaction('songs', 'readwrite'), songs = work.objectStore('songs');
+      work.oncomplete = resolve;
+      work.onerror = work.onabort = () => reject(work.error);
+      songs.put({ key, at: Date.now(), lines });
+      const count = songs.count();
+      count.onsuccess = () => {
+        let extra = count.result - LYRICS_KEPT;
+        if (extra <= 0) return;
+        songs.index('at').openCursor().onsuccess = (e) => { const row = e.target.result; if (row && extra-- > 0) { row.delete(); row.continue(); } };
+      };
+    });
+  } catch { /* kept only while Obsidian is open */ }
 }
 
 /** Whether lyric lines have no timings (plain text only). */

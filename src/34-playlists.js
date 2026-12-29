@@ -3,37 +3,11 @@ const FAV_ID = 'favorites';
 /** The cover shown while nothing is loaded: a soft music note. */
 const NOTE_COVER = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" rx="16" fill="#8a8f98" fill-opacity="0.10"/><path transform="translate(8 0)" d="M70 34v38.5a10 10 0 1 1-6-9.2V44l-20 5v29.5a10 10 0 1 1-6-9.2V42l32-8z" fill="#8a8f98" fill-opacity="0.55"/></svg>')}`;
 
-/** A button in the Music link bar or a queue head: the Vision Kit button in the Liquid look (kind: 'primary' | 'secondary' | 'quiet'), the plain Obsidian button otherwise. */
+/** A button in the Music link bar or a queue head: the Vision Kit button (kind: 'primary' | 'secondary' | 'quiet'). */
 function musicBarButton(parent, text, kind) {
-  if (isLiquid()) return vkButton(parent, tx(text), null, { kind });
-  return parent.createEl('button', kind === 'primary' ? { text, cls: 'mod-cta' } : { text });
+  return vkButton(parent, tx(text), null, { kind });
 }
 
-/** The player as a stage: a soft glow of the cover behind it (it follows the cover as songs change), a "Now
- *  playing" label, and the transport keys as icons around a round play key. */
-function dressPlayer(card, cover, info, previous, toggle, next) {
-  card.addClass('tvj-stage');
-  const glow = createDiv({ cls: 'tvj-player-glow' });
-  card.prepend(glow);
-  beatGlow(glow); // it breathes with the music
-  const follow = () => {
-    const src = cover.getAttribute('src');
-    glow.style.backgroundImage = src && src !== NOTE_COVER ? `url("${src}")` : '';
-    glow.toggleClass('has-art', !!(src && src !== NOTE_COVER));
-    beatColorFrom(src);
-  };
-  new MutationObserver(follow).observe(cover, { attributes: true, attributeFilter: ['src'] });
-  follow();
-  info.prepend(createDiv({ cls: 'tvj-section-title tvj-player-label', text: tx('Now playing') }));
-  for (const [b, icon, label] of [[previous, 'skip-back', 'Previous'], [next, 'skip-forward', 'Next']]) {
-    b.empty();
-    setIcon(b, icon);
-    b.setAttr('aria-label', tx(label));
-    b.addClass('tvj-key-icon');
-  }
-  toggle.addClass('tvj-key-play');
-  playIcon(toggle, false);
-}
 // ---------- the player's glow follows the beat ----------
 //
 // While a player plays, its sound is listened to (a copy of it, through captureStream, so the playback itself is never
@@ -47,7 +21,7 @@ function dressPlayer(card, cover, info, previous, toggle, next) {
 // screens or panes, or opening a dialog, never breaks it, and a moment of silence between two songs does not fade it.
 // The glow is two still rings whose opacity is all that changes, set on the glow alone, so a beat never lays out or
 // paints the page again (setting a variable on the body restyled every element of Obsidian, sixty times a second).
-const BEAT = { keys: new Set(), ctx: null, analyser: null, data: null, audios: new Set(), glows: new Set(), raf: 0, level: 0, avg: 0, live: false, quiet: 0, stream: null, playing: null,
+const BEAT = { keys: new Set(), ctx: null, analyser: null, data: null, audios: new Set(), raf: 0, level: 0, avg: 0, live: false, quiet: 0, stream: null, playing: null,
   maps: new Map(), track: null, edge: null, fade: 0, lastOn: 0 };
 /** Reads the beat from three bands of a song, moment by moment: the kick's band (about 40-150 Hz, deep kicks and high,
  *  hard ones alike), the click band (2.5-5.5 kHz) and the whole sound. A kick is a sudden jump in the kick's band at
@@ -131,15 +105,10 @@ function beatColorFrom(src) {
       // the colourful pixels count most; then lifted so it reads as light
       const lift = (v) => Math.round(Math.min(255, (v / n) * 1.25 + 30));
       body.style.setProperty('--tvj-beat-color', `rgb(${lift(r)}, ${lift(gr)}, ${lift(b)})`);
-    } catch (e) { body.style.removeProperty('--tvj-beat-color'); }
+    } catch { body.style.removeProperty('--tvj-beat-color'); }
   };
   img.onerror = () => { if (mine === beatColorId) body.style.removeProperty('--tvj-beat-color'); };
   img.src = src;
-}
-/** Registers a player's glow element. */
-function beatGlow(glow) {
-  BEAT.glows.add(glow);
-  if (BEAT.playing) beatLoop();
 }
 function listenTo(audio) {
   BEAT.live = false;
@@ -154,7 +123,7 @@ function listenTo(audio) {
       BEAT.taps = bandTaps(BEAT.ctx);
     }
     if (BEAT.ctx.state === 'suspended') BEAT.ctx.resume().catch(() => {});
-    if (BEAT.stream) { try { BEAT.stream.disconnect(); } catch (e) { /* already gone */ } BEAT.stream = null; }
+    if (BEAT.stream) { try { BEAT.stream.disconnect(); } catch { /* already gone */ } BEAT.stream = null; }
     const stream = audio.captureStream(); // throws for a stream from a site that does not allow it
     const hook = () => {
       if (!stream.getAudioTracks().length) return;
@@ -164,7 +133,7 @@ function listenTo(audio) {
     };
     if (stream.getAudioTracks().length) hook();
     else stream.addEventListener('addtrack', hook, { once: true });
-  } catch (e) {
+  } catch {
     BEAT.live = false; // the beat map, or the gentle pulse
   }
 }
@@ -239,7 +208,6 @@ function beatLoop() {
   const step = (t) => {
     // light motion: every other frame, 30 a second
     if (light && (skip = !skip)) { BEAT.raf = window.requestAnimationFrame(step); return; }
-    for (const g of [...BEAT.glows]) if (!g.isConnected) BEAT.glows.delete(g);
     for (const k of [...BEAT.keys]) if (!k.isConnected && !k.tvjKeep) BEAT.keys.delete(k); // tvjKeep: a closed pane's song plays on
     const playing = !!BEAT.playing || BEAT.keys.size > 0;
     if (playing) BEAT.lastOn = t;
@@ -270,13 +238,11 @@ function beatLoop() {
     BEAT.level = target > BEAT.level ? BEAT.level + (target - BEAT.level) * 0.6 : BEAT.level * 0.9 + target * 0.1;
     BEAT.fade += ((on && !still ? 1 : 0) - BEAT.fade) * 0.05;
     const level = BEAT.level.toFixed(3);
-    if (!light) for (const g of BEAT.glows) g.style.setProperty('--tvj-beat', level); // light: the cover's glow stays still
     if (!still && BEAT.fade > 0.01) { const edge = placeEdge(); edge.style.setProperty('--tvj-edge', BEAT.fade.toFixed(3)); edge.style.setProperty('--tvj-edge-beat', level); }
     document.body.classList.toggle('tvj-music-on', on && !still);
     if (BEAT.level < 0.004 && BEAT.fade < 0.01 && !on) {
       BEAT.raf = 0;
       BEAT.fade = 0;
-      for (const g of BEAT.glows) g.style.setProperty('--tvj-beat', '0');
       if (BEAT.edge) BEAT.edge.remove();
       BEAT.edge = null;
       document.body.classList.remove('tvj-music-on');
@@ -299,29 +265,15 @@ function fillTo(fill, share) {
 function stopBeat() {
   if (BEAT.raf) window.cancelAnimationFrame(BEAT.raf);
   BEAT.raf = 0;
-  if (BEAT.stream) { try { BEAT.stream.disconnect(); } catch (e) { /* already gone */ } }
+  if (BEAT.stream) { try { BEAT.stream.disconnect(); } catch { /* already gone */ } }
   if (BEAT.ctx && BEAT.ctx.close) BEAT.ctx.close().catch(() => {});
   Object.assign(BEAT, { ctx: null, taps: null, stream: null, playing: null, level: 0, live: false, track: null, fade: 0 });
   BEAT.keys.clear();
-  BEAT.glows.clear();
   if (BEAT.edge) BEAT.edge.remove(); // the window's edge glow
   BEAT.edge = null;
   beatColorId++;
   document.body.classList.remove('tvj-music-on');
   for (const k of ['--tvj-beat', '--tvj-beat-color']) document.body.style.removeProperty(k);
-}
-
-/** The round key's icon: play or pause (redrawn only when it changes). */
-function playIcon(toggle, playing) {
-  // every player shows its state here, the hidden-browser one too: the glow knows something plays
-  if (playing) BEAT.keys.add(toggle); else BEAT.keys.delete(toggle);
-  if (playing) beatLoop();
-  const want = playing ? 'pause' : 'play';
-  if (toggle.dataset.icon === want) return;
-  toggle.dataset.icon = want;
-  toggle.empty();
-  setIcon(toggle, want);
-  toggle.setAttr('aria-label', tx(playing ? 'Pause' : 'Play'));
 }
 
 /** A link that is a whole collection (a YouTube playlist, a SoundCloud set, profile or likes): it plays on in its
@@ -345,7 +297,7 @@ const RADIO_TAGS = ['lofi', 'chillout', 'ambient', 'jazz', 'classical', 'piano',
 const MUSIC_EXTS = ['mp3', 'm4a', 'aac', 'wav', 'ogg', 'oga', 'flac', 'opus'];
 
 /** Whether this is desktop Obsidian, where a pane can hold a whole website (with its sign-in), not only a player. */
-const canBrowse = () => { try { return typeof window.require === 'function' && !!window.require('electron'); } catch (e) { return false; } };
+const canBrowse = () => Platform.isDesktopApp === true;
 
 // A screen for music while you journal: what plays now, then where to find more (a pasted link, YouTube, SoundCloud, the
 // radio, your own files), your playlists and what comes next. The radio and your files play in the plugin itself, so the
@@ -540,7 +492,7 @@ class MusicView extends ItemView {
     let drag = -1;
     const shareAt = (e) => { const box = scrub.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - box.left) / (box.width || 1))); };
     const hold = (e) => { const s = seekable(); if (!s) return; drag = shareAt(e); fillTo(fill, drag); at.setText(musicClock(drag * s.n.duration)); total.setText(left(s.n.duration, drag * s.n.duration)); };
-    scrub.addEventListener('pointerdown', (e) => { if (!seekable()) return; try { scrub.setPointerCapture(e.pointerId); } catch (err) { /* the drag still works over the line */ } hold(e); e.preventDefault(); });
+    scrub.addEventListener('pointerdown', (e) => { if (!seekable()) return; try { scrub.setPointerCapture(e.pointerId); } catch { /* the drag still works over the line */ } hold(e); e.preventDefault(); });
     scrub.addEventListener('pointermove', (e) => { if (drag >= 0) hold(e); });
     scrub.addEventListener('pointerup', () => { if (drag < 0) return; const s = seekable(), share = drag; drag = -1; if (s) s.c.seek(share); });
     scrub.addEventListener('pointercancel', () => { drag = -1; });
@@ -564,7 +516,7 @@ class MusicView extends ItemView {
       const last = settings.musicLast;
       now.toggleClass('is-empty', !n);
       const art = (n && n.cover) || NOTE_COVER;
-      if (cover.getAttribute('src') !== art) cover.setAttribute('src', art);
+      if (cover.getAttribute('src') !== art) edCoverSwap(cover, art);
       if (this.backCover && this.backCover.getAttribute('src') !== art) this.backCover.setAttribute('src', art);
       this.setBackdrop(n && n.cover ? n.cover : '');
       const name = loading ? tx('Loading…') : n ? n.title || '' : tx('Nothing playing');
@@ -797,7 +749,6 @@ class MusicView extends ItemView {
   /** "Show video": YouTube's own page (with its ads) takes over from the ad-free link player, from this song. */
   async showVideo() {
     const plugin = this.plugin, now = plugin.nowPlaying;
-    const source = MUSIC_SOURCES.find((x) => x.key === 'youtube');
     if (!now || !now.link) return;
     this.forceWeb = true;
     plugin.settings.musicSource = 'youtube';
@@ -1025,7 +976,7 @@ class MusicView extends ItemView {
         if (!(await labAsk(`Remove "${file.basename}" from your music? The file goes to the trash.`, { yes: labSay('Remove', 'Gỡ') }))) return;
         const now = plugin.panePlaying;
         if (now && now.id === file.path) { if (plugin.paneEl) { plugin.paneEl.pause(); plugin.paneEl.removeAttribute('src'); } plugin.panePlaying = null; plugin.setNowPlaying(null); }
-        await this.app.vault.trash(file, true);
+        await toTrash(this.app, file);
         this.render();
       } }],
     }));
@@ -1121,7 +1072,8 @@ class MusicView extends ItemView {
     const site = document.createElement('webview');
     site.setAttribute('src', firstPage);
     site.setAttribute('partition', 'persist:tvj-music');
-    site.setAttribute('useragent', navigator.userAgent.replace(/\s?(obsidian|Electron)\/[\d.]+/gi, ''));
+    const agent = desktopBrowserName();
+    if (agent) site.setAttribute('useragent', agent);
     stage.appendChild(site);
     this.site = site;
     this.siteKey = source.key;
@@ -1153,7 +1105,7 @@ class MusicView extends ItemView {
         const url = `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(watch(id))}`;
         const data = (await requestUrl({ url })).json;
         return data && data.title ? { title: String(data.title).slice(0, 160), by: String(data.author_name || '').slice(0, 80) } : null;
-      } catch (e) {
+      } catch {
         return null;
       }
     };
@@ -1412,7 +1364,7 @@ class PlaylistsModal extends ThemedModal {
       }).open());
       tools.createEl('button', { text: 'Delete' }).addEventListener('click', async () => {
         if (!(await labAsk(`Delete the playlist "${list.name}"? The songs stay on YouTube and SoundCloud.`, { yes: labSay('Delete playlist', 'Xoá playlist') }))) return;
-        plugin.settings.playlists = lists.filter((p) => p.id !== list.id);
+        plugin.settings.playlists = plugin.playlists().filter((p) => p.id !== list.id);
         this.openList = FAV_ID;
         await plugin.savePlaylists();
       });

@@ -10,9 +10,15 @@ function parseEntryLeg(text) {
   const m = String(text || '').match(/^\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*·\s*([\d.]+)\s*@\s*(-?[\d.]+)\s*$/);
   return m ? { time: m[1], qty: Number(m[2]), price: Number(m[3]) } : null;
 }
-const entryLegText = (time, qty, price) => `${time} · ${Number(qty.toFixed(8))} @ ${Number(price.toFixed(6))}`;
+/** An average price with twelve digits kept: enough for 0.0000182 as for 21,050.333, times any size. */
+const fineFigure = (v) => Number(v.toPrecision(12));
+const figureText = (v) => (Math.abs(v) < 1e-6 ? v.toFixed(18).replace(/0+$/, '').replace(/\.$/, '') : String(v)); // never 1e-7
+const entryLegText = (time, qty, price) => `${time} · ${figureText(Number(qty.toFixed(8)))} @ ${figureText(fineFigure(price))}`;
+/** The rows a trade from an import was made of: itself, until rows are combined. */
+const partsOf = (t) => t._parts || [t];
 const noteStartMs = (t) => Date.parse(`${t.date}T${String(t.time).slice(0, 5)}:00Z`);
-const byEntryTime = (a, b) => (Number.isFinite(a._inMs) && Number.isFinite(b._inMs) ? a._inMs - b._inMs : byTime(a, b));
+/** By the real moment where an import knows it: 01:54 before the clock goes back comes ahead of 01:00 after it. */
+const byEntryTime = (a, b) => (a._real && b._real ? a._real[0] - b._real[0] : Number.isFinite(a._inMs) && Number.isFinite(b._inMs) ? a._inMs - b._inMs : byTime(a, b));
 
 /** When a trade closed: exactly (ms, known for imported trades) or estimated from its note, whose entry time is
  *  kept to the minute only. null when the trade has no duration. */
@@ -21,15 +27,22 @@ function exitMoment(t) {
   return t.duration > 0 && Number.isFinite(noteStartMs(t)) ? { ms: noteStartMs(t) + t.duration * 1000, exact: false } : null;
 }
 
+/** Whether two imported trades cannot be one position: one was closed before the other was opened. */
+function oneAfterAnother(a, b) {
+  const span = (t) => t._real || [t._inMs, t._outMs];
+  return span(a)[1] < span(b)[0] || span(b)[1] < span(a)[0];
+}
+
 /** Trades that close together, as groups of two or more (oldest entry first): same account, symbol and direction,
- *  and the same exit — within a second when the import knows the exit time; for trades already in notes, the same
- *  exit price within a minute. exactOnly leaves the estimated ones out. */
+ *  and the same exit — within a second when the import knows the exit time; where it knows it to the minute only, and
+ *  for trades already in notes, the same exit price too. Trades one of which closed before the other opened are two.
+ *  exactOnly leaves the estimated ones out. */
 function pyramidGroups(trades, exactOnly = false) {
   const buckets = new Map();
   for (const t of trades) {
     const at = exitMoment(t);
     if (!at || (exactOnly && !at.exact)) continue;
-    const key = `${t.account || ''}|${t.symbol}|${t.direction}`;
+    const key = `${t._own || ''}|${t.account || ''}|${t.symbol}|${t.direction}`; // _own: the account's name in the file
     if (!buckets.has(key)) buckets.set(key, []);
     buckets.get(key).push({ t, at });
   }
@@ -40,9 +53,10 @@ function pyramidGroups(trades, exactOnly = false) {
     const flush = () => { if (cur.length > 1) groups.push(cur.map((x) => x.t).sort(byEntryTime)); };
     for (const x of list) {
       const last = cur[cur.length - 1];
+      const price = () => Math.abs(x.t.exit - last.t.exit) < 1e-9;
       const together = last && (x.at.exact && last.at.exact
-        ? x.at.ms - last.at.ms <= 1000
-        : x.at.ms - cur[0].at.ms < 60000 && Math.abs(x.t.exit - last.t.exit) < 1e-9);
+        ? x.at.ms - last.at.ms <= 1000 && (!(x.t._minute || last.t._minute) || price()) && !cur.some((c) => oneAfterAnother(c.t, x.t))
+        : x.at.ms - cur[0].at.ms < 60000 && price());
       if (!together) { flush(); cur = []; }
       cur.push(x);
     }
@@ -51,18 +65,23 @@ function pyramidGroups(trades, exactOnly = false) {
   return groups;
 }
 
+/** How long the parts were open together: by their real moments when an import knows them (`_real`; the clock can be moved while a trade is open), else by the clock. */
+function lasted(list, start, end, first) {
+  const real = list.every((t) => t._real) ? [Math.min(...list.map((t) => t._real[0])), Math.max(...list.map((t) => t._real[1]))] : null, ms = real ? real[1] - real[0] : end - start;
+  return { duration: ms > 0 ? Math.round(ms / 1000) : first.duration, ...(real ? { _real: real } : {}) };
+}
 /** The trades of one position -> one trade with pyramid entries. It keeps the first trade's id, time, notes and
  *  review; the risk of the adds adds up, so one stop for all of them stays that stop. */
 function mergePyramid(legs) {
   const list = [...legs].sort(byEntryTime);
   const first = list[0], dir = sign(first);
   const qty = sum(list.map((t) => t.qty));
-  const avg = (key) => Number((sum(list.map((t) => t[key] * t.qty)) / qty).toFixed(6));
+  const avg = (key) => fineFigure(sum(list.map((t) => t[key] * t.qty)) / qty);
   const entry = avg('entry');
   let stop = null;
   if (list.every((t) => t.stop !== null)) {
     const risk = sum(list.map((t) => (t.entry - t.stop) * dir * t.qty));
-    stop = Number((entry - (dir * risk) / qty).toFixed(6));
+    stop = fineFigure(entry - (dir * risk) / qty);
   } else {
     const known = [...new Set(list.map((t) => t.stop).filter((s) => s !== null))];
     stop = known.length === 1 ? known[0] : null;
@@ -74,12 +93,12 @@ function mergePyramid(legs) {
   const union = (key) => [...new Set(list.flatMap((t) => t[key] || []))];
   return {
     ...first, entry, exit: avg('exit'), qty: Number(qty.toFixed(8)), stop,
-    fees: Math.round(sum(list.map((t) => t.fees || 0)) * 100) / 100,
-    pnlOverride: list.some((t) => Number.isFinite(t.pnlOverride)) ? Math.round(sum(list.map(netPnl)) * 100) / 100 : null,
-    duration: end > start ? Math.round((end - start) / 1000) : first.duration,
+    fees: Number(sum(list.map((t) => t.fees || 0)).toFixed(8)),
+    pnlOverride: list.some((t) => Number.isFinite(t.pnlOverride)) ? Number(sum(list.map(netPnl)).toFixed(8)) : null,
+    ...lasted(list, start, end, first),
     setups: union('setups'), tags: union('tags'), mistakes: union('mistakes'),
     thesis: list.map((t) => t.thesis).filter(Boolean).join('\n\n'), notes: list.map((t) => t.notes).filter(Boolean).join('\n\n'),
-    entries: list.flatMap(legsOf), _outMs: end,
+    entries: list.flatMap(legsOf), _outMs: end, _parts: list.flatMap(partsOf),
   };
 }
 
@@ -127,7 +146,7 @@ function partialExitGroups(trades, exactOnly = false) {
   for (const t of trades) {
     const at = entryMoment(t);
     if (!at || (exactOnly && !at.exact) || t.pnlOnly) continue;
-    const key = `${t.account || ''}|${t.symbol}|${t.direction}|${at.exact ? '' : `${t.date} ${t.time}|${t.entry}`}`;
+    const key = `${t._own || ''}|${t.account || ''}|${t.symbol}|${t.direction}|${at.exact ? '' : `${t.date} ${t.time}|${t.entry}`}`;
     if (!buckets.has(key)) buckets.set(key, []);
     buckets.get(key).push({ t, at });
   }
@@ -141,7 +160,7 @@ function partialExitGroups(trades, exactOnly = false) {
     };
     for (const x of list) {
       const last = cur[cur.length - 1];
-      const together = last && (x.at.exact && last.at.exact ? x.at.ms - last.at.ms <= 1000 && Math.abs(x.t.entry - last.t.entry) < 1e-9 : true);
+      const together = last && (x.at.exact && last.at.exact ? x.at.ms - last.at.ms <= 1000 && Math.abs(x.t.entry - last.t.entry) < 1e-9 && !cur.some((c) => oneAfterAnother(c.t, x.t)) : true);
       if (!together) { flush(); cur = []; }
       cur.push(x);
     }
@@ -155,7 +174,7 @@ function mergePartialExits(parts) {
   const list = [...parts].sort(byExitMoment);
   const first = list[0];
   const qty = sum(list.map((t) => t.qty));
-  const avg = (key) => Number((sum(list.map((t) => t[key] * t.qty)) / qty).toFixed(6));
+  const avg = (key) => fineFigure(sum(list.map((t) => t[key] * t.qty)) / qty);
   const stops = [...new Set(list.map((t) => t.stop).filter((s) => s !== null))];
   const start = (entryMoment(first) || { ms: NaN }).ms;
   const ends = list.map(exitMoment).filter(Boolean);
@@ -168,12 +187,12 @@ function mergePartialExits(parts) {
   const union = (key) => [...new Set(list.flatMap((t) => t[key] || []))];
   return {
     ...first, entry: avg('entry'), exit: avg('exit'), qty: Number(qty.toFixed(8)), stop: stops.length === 1 ? stops[0] : null,
-    fees: Math.round(sum(list.map((t) => t.fees || 0)) * 100) / 100,
-    pnlOverride: list.some((t) => Number.isFinite(t.pnlOverride)) ? Math.round(sum(list.map(netPnl)) * 100) / 100 : null,
-    duration: end > start ? Math.round((end - start) / 1000) : first.duration,
+    fees: Number(sum(list.map((t) => t.fees || 0)).toFixed(8)),
+    pnlOverride: list.some((t) => Number.isFinite(t.pnlOverride)) ? Number(sum(list.map(netPnl)).toFixed(8)) : null,
+    ...lasted(list, start, end, first),
     setups: union('setups'), tags: union('tags'), mistakes: union('mistakes'),
     thesis: list.map((t) => t.thesis).filter(Boolean).join('\n\n'), notes: list.map((t) => t.notes).filter(Boolean).join('\n\n'),
-    exits: list.flatMap(legsOf), _outMs: end,
+    exits: list.flatMap(legsOf), _outMs: end, _parts: list.flatMap(partsOf),
   };
 }
 
@@ -201,11 +220,12 @@ function parseExitLines(text) {
   }
   if (!legs.length) return { legs: [], qty: 0, exit: NaN };
   const qty = sum(legs.map((l) => l.qty));
-  return { legs: legs.map((l) => entryLegText(l.time || '—', l.qty, l.price)), qty: Number(qty.toFixed(8)), exit: Number((sum(legs.map((l) => l.price * l.qty)) / qty).toFixed(6)) };
+  return { legs: legs.map((l) => entryLegText(l.time || '—', l.qty, l.price)), qty: Number(qty.toFixed(8)), exit: fineFigure(sum(legs.map((l) => l.price * l.qty)) / qty) };
 }
 
 /** Note content with `text` added at the end of its ## Notes section (in place of the "_—_" placeholder). */
-function withNotesAdded(content, text) {
+function withNotesAdded(content, added) {
+  const text = noteText(added);
   const lines = String(content).split('\n');
   const start = lines.findIndex((l) => /^## Notes\s*$/.test(l));
   if (start < 0) return `${String(content).replace(/\s*$/, '')}\n\n## Notes\n${text}\n`;
@@ -217,6 +237,19 @@ function withNotesAdded(content, text) {
 }
 
 const accountName = (t) => t.account || NO_ACCOUNT;
+
+/** The trades with every copy counted once: the same time, symbol and direction on several accounts is one decision, copied.
+ *  Two trades on one account always both count: its second of a kind can only be the copy of another account's second. */
+function onceEach(trades) {
+  const counted = new Map(), onAccount = new Map(), out = [];
+  for (const t of trades) {
+    const k = `${t.date || ''}|${t.time || ''}|${t.symbol || ''}|${t.direction || ''}`, own = `${k}|${accountName(t)}`;
+    const nth = (onAccount.get(own) || 0) + 1;
+    onAccount.set(own, nth);
+    if (nth > (counted.get(k) || 0)) { counted.set(k, nth); out.push(t); }
+  }
+  return out;
+}
 
 /** Settings text -> groups. One group per line: "Group name: account one, account two". */
 /** Groups text with the account `from` renamed `to` wherever a group lists it. */

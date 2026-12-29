@@ -27,13 +27,7 @@ const METAL_PRESETS = {
   priority: { dark: [0.02, 0.017, 0.012], light: [0.78, 0.64, 0.38], iri: 0, sweep: [[0.022, 0.02, 0.018], [0.055, 0.045, 0.03], [0.17, 0.13, 0.065]] }, // Vision Priority: black card, a champagne light low down
   gunmetal: { dark: [0.03, 0.04, 0.045], light: [0.44, 0.48, 0.53], iri: 0.05 },
 };
-const METAL_TINT_CHOICES = [['chrome', 'Chrome'], ['mercury', 'Mercury'], ['gold', 'Gold'], ['rose', 'Rose gold'], ['copper', 'Copper'],
-  ['titanium', 'Titanium'], ['graphite', 'Graphite'], ['obsidian', 'Obsidian'], ['pearl', 'Pearl'], ['holo', 'Holographic'],
-  ['ocean', 'Ocean'], ['aurora', 'Aurora'], ['racing', 'Racing green'], ['silver', 'Silver'], ['sage', 'Sage'], ['gunmetal', 'Gunmetal'], ['accent', 'Accent']];
-const METAL_SPEEDS = [[0.5, 'Calm'], [1, 'Normal'], [1.8, 'Lively']];
-const METAL_MOTIONS = [['flow', 'Flowing'], ['still', 'Still']];
 const METAL_FPS = 60;
-const METAL_LENSES = 24; // the most glass panes the shader bends at once (the ones on screen)
 const METAL_SCALE = 0.5; // drawn at half the screen's pixels and smoothed up: the metal is soft anyway
 
 /** The colours the metal is drawn in. "accent" is built from the theme's accent (#rrggbb); anything else unknown is
@@ -59,8 +53,7 @@ precision highp float;
 #else
 precision mediump float;
 #endif
-uniform vec2 uRes;uniform vec2 uWorld;uniform vec2 uOff;uniform float uTime;uniform vec3 uDark;uniform vec3 uLight;uniform float uIri;
-uniform vec4 uLens[24];uniform float uLensR[24];uniform int uLensN;uniform float uPx;
+uniform vec2 uRes;uniform float uTime;uniform vec3 uDark;uniform vec3 uLight;uniform float uIri;
 float hash(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
 float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*f*(f*(f*6.0-15.0)+10.0);
  return mix(mix(hash(i),hash(i+vec2(1.0,0.0)),f.x),mix(hash(i+vec2(0.0,1.0)),hash(i+vec2(1.0,1.0)),f.x),f.y);}
@@ -70,8 +63,8 @@ float surface(vec2 p){float t=uTime*0.04;p*=vec2(0.7,1.25);
  return fbm(p*0.9+1.1*q+vec2(t*0.6,-t*0.35));}
 float band(float x,float a,float b,float soft){return smoothstep(a-soft,a+soft,x)*(1.0-smoothstep(b-soft,b+soft,x));}
 vec3 metal(vec2 fc){
- float s=min(uWorld.x,uWorld.y);
- vec2 p=(fc-0.5*uWorld)/s*1.4;
+ float s=min(uRes.x,uRes.y);
+ vec2 p=(fc-0.5*uRes)/s*1.4;
  float e=0.004,h=surface(p);
  vec2 g=vec2(surface(p+vec2(e,0.0))-h,surface(p+vec2(0.0,e))-h)/e;
  vec3 n=normalize(vec3(-g*0.85,1.0));
@@ -88,31 +81,9 @@ vec3 metal(vec2 fc){
  float spec=pow(max(dot(n,normalize(vec3(-0.35,0.5,0.8))),0.0),220.0);
  col+=spec*1.0*uLight;
  return col;}
-float sdBox(vec2 q,vec2 c,vec2 b,float r){vec2 d=abs(q-c)-b+r;return length(max(d,0.0))+min(max(d.x,d.y),0.0)-r;}
 void main(){
- vec2 fc=gl_FragCoord.xy,w=fc+uOff,off=vec2(0.0);
- float rim=0.0,lift=0.0,cov=0.0;
- for(int i=0;i<24;i++){
-  if(i>=uLensN)break;
-  vec4 L=uLens[i];vec2 b=0.5*L.zw,c=L.xy+b;float r=min(uLensR[i],min(b.x,b.y));
-  float d=sdBox(fc,c,b,r);
-  if(d<1.2){
-   // a=how much of this pixel the pane covers: the edge is feathered over ~2 canvas pixels, not cut at d=0
-   float a=1.0-smoothstep(-0.9,0.9,d);
-   float B=min(30.0*uPx,min(b.x,b.y)),k=1.0-clamp(-d/B,0.0,1.0);
-   vec2 gr=normalize(vec2(sdBox(fc+vec2(1.0,0.0),c,b,r)-sdBox(fc-vec2(1.0,0.0),c,b,r),sdBox(fc+vec2(0.0,1.0),c,b,r)-sdBox(fc-vec2(0.0,1.0),c,b,r))+1e-5);
-   off+=gr*k*k*B*2.4;
-   float edge=a*(1.0-smoothstep(0.0,2.2,-d));
-   rim+=edge*(0.25+0.75*max(dot(gr,vec2(-0.55,0.83)),0.0))+a*k*k*0.08*max(dot(gr,vec2(0.55,-0.83)),0.0);
-   lift+=a*k*k*0.05;
-   cov=max(cov,a);
-  }
- }
- vec3 col=metal(w+off);
- if(dot(off,off)>0.6){col.r=metal(w+off*1.12).r;col.b=metal(w+off*0.88).b;}
- // blend the bent metal into the plain metal across the feathered edge so the rim is smooth, not a pixel staircase
- if(cov<0.999)col=mix(metal(w),col,cov);
- col=col*(1.0+lift)+lift*0.25*uLight+rim*0.75*uLight;
+ vec2 fc=gl_FragCoord.xy;
+ vec3 col=metal(fc);
  col+=(hash(fc+fract(uTime))-0.5)/255.0;
  gl_FragColor=vec4(clamp(col,0.0,1.0),1.0);}`;
 
@@ -134,20 +105,12 @@ function metalRenderer(canvas) {
   gl.vertexAttribPointer(at, 2, gl.FLOAT, false, 0, 0);
   const u = (name) => gl.getUniformLocation(prog, name);
   const uRes = u('uRes'), uTime = u('uTime'), uDark = u('uDark'), uLight = u('uLight'), uIri = u('uIri');
-  const uWorld = u('uWorld'), uOff = u('uOff'), uLens = u('uLens'), uLensR = u('uLensR'), uLensN = u('uLensN'), uPx = u('uPx');
-  const rects = new Float32Array(METAL_LENSES * 4), radii = new Float32Array(METAL_LENSES);
   return {
     draw(seconds, look) {
       const w = Math.max(1, Math.round(canvas.clientWidth * METAL_SCALE)), h = Math.max(1, Math.round(canvas.clientHeight * METAL_SCALE));
       if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
       gl.viewport(0, 0, w, h);
-      gl.uniform2f(uRes, w, h); gl.uniform1f(uTime, seconds); gl.uniform1f(uPx, METAL_SCALE);
-      // where this canvas sits on the one sheet of metal (Volt Chrome's dock canvas spans the workspace), and the glass on it
-      const sheet = metalSheet(canvas, w, h);
-      gl.uniform2f(uWorld, sheet.w, sheet.h); gl.uniform2f(uOff, sheet.x, sheet.y);
-      const n = metalLenses(canvas, rects, radii);
-      gl.uniform1i(uLensN, n);
-      if (n) { gl.uniform4fv(uLens, rects); gl.uniform1fv(uLensR, radii); }
+      gl.uniform2f(uRes, w, h); gl.uniform1f(uTime, seconds);
       gl.uniform3f(uDark, look.dark[0], look.dark[1], look.dark[2]); gl.uniform3f(uLight, look.light[0], look.light[1], look.light[2]);
       gl.uniform1f(uIri, look.iri);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -156,61 +119,6 @@ function metalRenderer(canvas) {
   };
 }
 
-// the glass the shader bends the metal under: the screens' cards and bars; over the docks' sheet the note tab bar,
-// the side panels, the ribbon and the panel's search box and picked row. Clear in the middle, bent at the rim
-const METAL_SCREEN_GLASS = '.view-header, .tvj-nav, .tvj-tape, .tvj-dashboard > .tvj-tabs, .tvj-glance-card, '
-  + '.tvj-dashboard :is(.tvj-card, .tvj-account-card, .tvj-music-card, .tvj-tile):not(.tvj-plain)';
-const METAL_DOCK_GLASS = '.mod-root .workspace-tab-header-container, .mod-root .workspace-tab-header.is-active, '
-  + '.workspace-split:is(.mod-left-split, .mod-right-split), .workspace-ribbon.mod-left, .tvj-panel-search, .tvj-panel-item.is-active';
-
-/** The sheet this canvas shows a window of, in its drawn pixels with y up: the dock canvas behind the whole workspace
- *  when there is one (Volt Chrome), so the screens' metal and the docks' metal line up as one; else the canvas itself. */
-function metalSheet(canvas, w, h) {
-  const sheet = canvas.tvjSheet && canvas.tvjSheet();
-  if (!sheet || sheet === canvas || !sheet.isConnected) return { w, h, x: 0, y: 0 };
-  const a = canvas.getBoundingClientRect(), b = sheet.getBoundingClientRect();
-  if (!b.width || !b.height) return { w, h, x: 0, y: 0 };
-  return { w: b.width * METAL_SCALE, h: b.height * METAL_SCALE, x: (a.left - b.left) * METAL_SCALE, y: (b.bottom - a.bottom) * METAL_SCALE };
-}
-
-/** A lens's box. In the main area a tab group's strip and its open tab's header (back/forward, title) are one slab of
- *  glass, so either one measures as both together: the dock canvas and the screen canvas then bend the same slab. */
-function metalLensBox(el) {
-  const r = el.getBoundingClientRect();
-  const tabs = el.closest && el.closest('.mod-root .workspace-tabs');
-  if (!tabs) return r;
-  let other = null;
-  if (el.matches('.workspace-tab-header-container')) other = tabs.querySelector(':scope > .workspace-tab-container > .workspace-leaf:not([style*="display: none"]) .workspace-leaf-content > .view-header');
-  else if (el.matches('.workspace-leaf-content > .view-header')) other = tabs.querySelector(':scope > .workspace-tab-header-container');
-  if (!other) return r;
-  const o = other.getBoundingClientRect();
-  if (!o.width || !o.height) return r;
-  const left = Math.min(r.left, o.left), top = Math.min(r.top, o.top), right = Math.max(r.right, o.right), bottom = Math.max(r.bottom, o.bottom);
-  return { left, top, right, bottom, width: right - left, height: bottom - top };
-}
-
-/** The glass laid over this canvas (Volt Chrome's cards and bars), as lenses for the shader: rects in drawn pixels with
- *  y up, and their corner radii. The shader bends the metal under each one, most at the rim, as thick clear glass does. */
-function metalLenses(canvas, rects, radii) {
-  const sel = canvas.tvjGlass && canvas.tvjGlass();
-  const host = canvas.parentElement;
-  if (!sel || !host) return 0;
-  const c = canvas.getBoundingClientRect();
-  let n = 0;
-  for (const el of host.querySelectorAll(sel)) {
-    if (n >= METAL_LENSES) break;
-    const r = metalLensBox(el);
-    if (r.width < 8 || r.height < 8 || r.bottom < c.top || r.top > c.bottom || r.right < c.left || r.left > c.right) continue;
-    if (el.tvjRadius === undefined) el.tvjRadius = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0;
-    rects[n * 4] = (r.left - c.left) * METAL_SCALE; rects[n * 4 + 1] = (c.bottom - r.bottom) * METAL_SCALE;
-    rects[n * 4 + 2] = r.width * METAL_SCALE; rects[n * 4 + 3] = r.height * METAL_SCALE;
-    radii[n] = el.tvjRadius * METAL_SCALE;
-    n++;
-  }
-  return n;
-}
-
-/** The theme's accent as #rrggbb (whatever colour syntax the theme used), for the Accent preset. */
 /** "Paint": no flowing metal, a solid, glossy car-paint colour in the preset's own hues: a soft reflection of the sky near the
  *  top left, a faint sheen band, the shadow side at the bottom right, and fine metallic flake. Drawn by CSS, so it costs nothing. */
 function metalPaint(look) {
@@ -233,28 +141,27 @@ function metalPaint(look) {
   ].join(', ');
 }
 
+/** The theme's accent as #rrggbb (whatever colour syntax the theme used), for the Accent preset. */
 function metalAccentHex() {
   try {
     const raw = window.getComputedStyle(document.body).getPropertyValue('--tvj-accent').trim() || window.getComputedStyle(document.body).getPropertyValue('--interactive-accent').trim();
     const c = document.createElement('canvas').getContext('2d');
     c.fillStyle = '#000000'; c.fillStyle = raw;
     return c.fillStyle;
-  } catch (e) { return ''; }
+  } catch { return ''; }
 }
 
-/** Whether the liquid metal shows: on Graphite, and on Volt only in its Chrome flavour (Archive keeps its flat black).
- *  applyWallpaper (which sets body.tvj-metal and clears the page) and syncMetal (which adds the canvas) both ask this,
- *  so the page never goes clear without the metal behind it. */
-/** A theme can bring its own paint (Zagato: racing green, Zagato Light: silver) without the metal being switched on: '' if it has none.
+/** A theme can bring its own paint (Vision Priority) without the metal being switched on: '' if it has none.
  *  Turning the metal on yourself overrides it. */
 function themePaint(settings) {
   const t = typeof THEMES === 'object' ? THEMES[settings.theme] : null;
   return !settings.liquidMetal && t && t.paint ? t.paint : '';
 }
 
+/** Whether the liquid metal shows. applyWallpaper (which sets body.tvj-metal and clears the page) and syncMetal (which adds
+ *  the canvas) both ask this, so the page never goes clear without the metal behind it. */
 function metalOn(settings) {
-  const scheme = neoSchemeOf(settings);
-  return (!!settings.liquidMetal || !!themePaint(settings)) && scheme !== 'archive' && (scheme !== 'volt' || voltFlavorOf(settings) === 'chrome');
+  return !!settings.liquidMetal || !!themePaint(settings);
 }
 
 /** Puts a metal canvas behind each open screen of the plugin (or takes them out when it is off), and runs or stops the
@@ -271,7 +178,6 @@ function syncMetal(plugin, off) {
   // instead of a blank new canvas (and a new WebGL context) appearing a moment later, which showed as a grey flash
   const live = new Set();
   plugin.app.workspace.iterateAllLeaves((leaf) => { const h = leaf.view && leaf.view.containerEl; if (h && h.tvjMetal) live.add(h.tvjMetal); });
-  if (plugin.metalDock) live.add(plugin.metalDock);
   const finish = themed || plugin.settings.metalFinish === 'paint' ? 'paint' : 'flow';
   const makeCanvas = (cls) => {
     const canvas = document.createElement('canvas');
@@ -314,29 +220,6 @@ function syncMetal(plugin, off) {
     if (finish === 'paint') canvas.style.background = metalPaint(plugin.metalLook); // a new preset repaints it
     canvases.push(canvas);
   });
-  // Volt Chrome: the side docks are glass too, so one more sheet of metal lies behind the whole workspace (the note tabs stay opaque over it)
-  const look = document.body.dataset, ws = plugin.app.workspace.containerEl;
-  const docks = on && !!ws && look.tvjLook === 'neo' && look.tvjNeoScheme === 'volt' && look.tvjVoltFlavor === 'chrome';
-  if (!docks && plugin.metalDock) { const d = plugin.metalDock; if (d.metal) d.metal.free(); if (d.tvjSize) d.tvjSize.disconnect(); d.remove(); plugin.metalDock = null; }
-  if (docks) {
-    if (!plugin.metalDock) plugin.metalDock = makeCanvas('tvj-metal tvj-metal-dock');
-    if (plugin.metalDock.parentElement !== ws) ws.prepend(plugin.metalDock);
-    canvases.push(plugin.metalDock);
-  }
-  // Volt Chrome: every canvas is a window on the dock's sheet, and bends it under the glass laid over it
-  for (const c of canvases) {
-    c.tvjSheet = docks ? () => plugin.metalDock : null;
-    c.tvjGlass = docks ? () => (c === plugin.metalDock ? METAL_DOCK_GLASS : METAL_SCREEN_GLASS) : null;
-  }
-  // a still picture follows the glass as the screen scrolls (a moving one is drawn every frame anyway)
-  if (docks && !plugin.metalScrollHooked && plugin.registerDomEvent) {
-    plugin.metalScrollHooked = true;
-    let queued = 0;
-    plugin.registerDomEvent(ws, 'scroll', () => {
-      if (plugin.metalFrame || queued) return;
-      queued = window.requestAnimationFrame(() => { queued = 0; if (!plugin.metalFrame) for (const c of plugin.metalCanvases || []) if (c.tvjGlass && shown(c)) c.metal.draw(plugin.metalClock, plugin.metalLook); });
-    }, { capture: true, passive: true });
-  }
   for (const c of spare) { if (c.metal) c.metal.free(); if (c.tvjSize) c.tvjSize.disconnect(); c.remove(); }
   plugin.metalCanvases = canvases;
   if (plugin.metalClock === undefined) plugin.metalClock = 20;

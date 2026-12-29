@@ -52,6 +52,18 @@ function priceAt(points, ms) {
 }
 
 /** A price on the future's tick (0.25 for NQ and ES, 0.1 for GC). */
+/** When US markets close on a New York day ('YYYY-MM-DD', or a longer stamp starting with one): 13:00 on the NYSE's early days, else 16:00.
+ *  They are the day after Thanksgiving, and 24 December and 3 July when those trade: on a Friday either is the holiday itself (the 25th or
+ *  the 4th falls on Saturday), and a weekend day does not trade. */
+function tvCloseAt(day) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(day || ''));
+  if (!m) return '16:00';
+  const dow = new Date(Date.UTC(+m[1], m[2] - 1, +m[3])).getUTCDay();
+  const eve = ((m[2] === '07' && m[3] === '03') || (m[2] === '12' && m[3] === '24')) && dow >= 1 && dow <= 4;
+  return eve || (m[2] === '11' && dow === 5 && +m[3] >= 23 && +m[3] <= 29) ? '13:00' : '16:00';
+}
+/** A clock time some minutes earlier: ('16:00', 120) -> '14:00'. */
+const tvHmLess = (hm, mins) => { const t = Number(hm.slice(0, 2)) * 60 + Number(hm.slice(3, 5)) - mins; return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; };
 const futTick = (fut, x) => { const tick = fut === 'GC' ? 0.1 : 0.25; return Math.round(x / tick) * tick; };
 
 /** What the day note keeps of a plan (its properties): { ticker, future, sent, spot, ratio, levels: [{ name, kind, etf, future }] }.
@@ -63,6 +75,15 @@ function tvPlanData(plan, parsed, ratio) {
     ratio: ratio ? Math.round(ratio * 10000) / 10000 : null,
     levels: parsed.levels.map((l) => ({ name: l.name, kind: l.kind, etf: l.k, future: ratio ? futTick(fut, l.k * ratio) : null, strength: l.strength || 0 })),
   };
+}
+
+/** A book with its prices in `unit`: its future, or its ETF's own ticker. null when it has no ratio to get to the future. `baseRatio` keeps the ratio of a
+ *  book switched to the ETF. */
+function tvBookIn(book, unit) {
+  const base = book.ratio || book.baseRatio || null, ratio = unit === book.ticker ? null : base;
+  if (unit !== book.ticker && !(base && unit === book.future)) return null;
+  if ((book.ratio || null) === ratio) return book;
+  return { ...book, ratio, baseRatio: base, levels: (book.levels || []).map((l) => ({ ...l, future: ratio ? futTick(book.future, l.etf * ratio) : null })) };
 }
 
 /** The "## TrueVision" section of the day note: when it was sent, the levels table, the pictures, then the text in a
@@ -241,8 +262,9 @@ function tvAtasExposure(atas) {
 /** A snapshot's volatility at its minute: { ts, spot, expiries: [{ expiry, dte, atm, call, put }], smile: { expiry: [[strike, iv]] } },
  *  all IV in percent (call and put are the 25-delta sides); null without a surface. */
 function tvVolPoint(snap) {
-  const s = snap || {}, surf = s.surface || {}, vol = surf.vol || {};
-  const expiries = (Array.isArray(vol.expiries) ? vol.expiries : []).map((e) => ({ expiry: String(e.expiry || ''), dte: tvNum(e.dte), atm: tvPct(e.atm_iv), call: tvPct(e.call25), put: tvPct(e.put25) })).filter((e) => e.expiry && e.atm !== null);
+  const s = snap || {}, surf = s.surface || {}, vol = surf.vol || {}, term = s.term || {};
+  const rawExp = (Array.isArray(vol.expiries) && vol.expiries.some((e) => tvNum(e.dte) >= 1)) ? vol.expiries : (Array.isArray(term.expiries) && term.expiries.length ? term.expiries : (Array.isArray(vol.expiries) ? vol.expiries : []));
+  const expiries = rawExp.map((e) => ({ expiry: String(e.expiry || ''), dte: tvNum(e.dte), atm: tvPct(e.atm_iv), call: tvPct(e.call25 ?? e.call25_iv), put: tvPct(e.put25 ?? e.put25_iv) })).filter((e) => e.expiry && e.atm !== null);
   if (!expiries.length) return null;
   const smile = {};
   for (const r of Array.isArray(surf.data) ? surf.data : []) if (Array.isArray(r) && +r[1] > 0 && +r[2] > 0) (smile[r[0]] = smile[r[0]] || []).push([+r[1], tvPct(r[2])]);
@@ -279,6 +301,16 @@ function tvSurfaceGrid(vol, spot, span = 0.06, n = 33) {
   return rows.length < 2 ? null : { strikes, rows };
 }
 
+/** Whether the near expiry is dear, by the gap the surface card shows. Without a gap, the API's own word: it says "inverted" when only
+ *  today's expiry is high, so with a level 7d to 90d curve that is flat beyond today. */
+function tvTermShape(shape, cm, gap = null) {
+  if (gap !== null) return gap >= TERM_GAP ? 'inverted' : shape === 'inverted' ? 'flat' : shape;
+  const ivs = (cm || []).map((p) => p[1]);
+  return shape === 'inverted' && ivs.length > 2 && Math.max(...ivs) - Math.min(...ivs) < 1.5 ? 'flat' : shape;
+}
+
+const TERM_GAP = 1; // points of volatility between the near expiry and the month that count as dearer or cheaper
+
 /** What the surface is pricing, from the term table: the nearest expiry with a day left against the one nearest a month,
  *  its 25Δ put-minus-call, the one-day move its IV implies, and up to four expiries across the curve. */
 function tvSurfaceRead(term, spot) {
@@ -292,11 +324,14 @@ function tvSurfaceRead(term, spot) {
   const day = near.iv / Math.sqrt(252);
   return {
     near, month, gap, skew, day: { pct: Math.round(day * 100) / 100, pts: spot ? (spot * day) / 100 : null },
-    shape: gap === null ? null : gap >= 1 ? 'front' : gap <= -1 ? 'back' : 'flat',
+    shape: gap === null ? null : gap >= TERM_GAP ? 'front' : gap <= -TERM_GAP ? 'back' : 'flat',
     lean: skew === null ? null : skew >= 6 ? 'puts' : skew <= 1 ? 'calls' : 'normal',
     expiries: [...new Set([all[0], closest(7), month, live[live.length - 1]])].sort((a, z) => a.dte - z.dte),
   };
 }
+
+/** The ATAS answer when it is about `date` ('' for now), else null: the API answers with the newest one whatever date it is asked for. */
+const tvAtasOn = (atas, date) => (atas && (!date || String((atas.hau || {}).ts || '').slice(0, 10) === date) ? atas : null);
 
 /** Everything in the Option API's snapshot (and ATAS answer, when there is one) besides the levels themselves. */
 function tvOptDeep(snap, atas) {
@@ -311,6 +346,7 @@ function tvOptDeep(snap, atas) {
   const cmSrc = (s.term && s.term.constant_maturity_iv) || ((s.surface || {}).vol || {}).iv || {};
   const cm = Object.entries(cmSrc).map(([d, v]) => [+d, tvPct(v)]).filter(([d, v]) => Number.isFinite(d) && v !== null).sort((x, y) => x[0] - y[0]);
   const ivr = s.iv_rank || {};
+  const surf = tvSurfaceRead(term);
   const hau = a && a.hau ? { flip: tvNum(a.hau.flip), short: tvNum(a.hau.short), long: tvNum(a.hau.long), net: tvNum(a.hau.net), std: tvNum(a.hau.std) } : null;
   const smile = a && a.smile && Array.isArray(a.smile.expiries)
     ? a.smile.expiries.map((e) => ({ expiry: String(e.expiry || ''), dte: tvNum(e.dte), atm: tvNum(e.atm_iv), rows: (e.rows || []).map((r) => [tvNum(r[0]), tvNum(r[1])]).filter((r) => r[0] !== null && r[1] !== null) })).filter((e) => e.rows.length)
@@ -325,17 +361,33 @@ function tvOptDeep(snap, atas) {
     charm: hf.charm_to_close ? { minutes: tvNum(hf.charm_to_close.minutes), usd: tvM(hf.charm_to_close.hedge_usd) } : null,
     front: {
       expiry: String(fr.expiry || ''), dte: tvNum(fr.dte), magnet: tvNum(fr.magnet), magnetGex: tvM(fr.magnet_gex), maxPain: tvNum(fr.max_pain),
-      pin: tvNum(fr.pin_score), pinGex: tvM(fr.pin_net_gex), gross: tvM(fr.gross_gex), share: tvNum(fr.gex_share), iv: tvPct(fr.atm_iv), settle: tvNum(fr.minutes_to_settle),
+      pin: tvNum(fr.pin_score), pinGex: tvM(fr.pin_net_gex), gross: tvM(fr.gross_gex), share: tvNum(fr.gex_share), iv: tvPct(fr.atm_iv), em: tvNum(fr.expected_move), settle: tvNum(fr.minutes_to_settle),
     },
     maxPain: { k: tvNum(l.max_pain), dist: tvNum(l.max_pain_dist_pct) },
     oi: { call: tvNum((l.highest_oi || {}).call), put: tvNum((l.highest_oi || {}).put), total: tvNum((l.highest_oi || {}).total) },
-    term, cm, shape: String((s.term || {}).shape || ''), skew30: tvPct((s.term || {}).skew25_30d ?? ((s.surface || {}).vol || {}).skew25),
+    term, cm, shape: tvTermShape(String((s.term || {}).shape || ''), cm, surf && surf.gap), skew30: tvPct((s.term || {}).skew25_30d ?? ((s.surface || {}).vol || {}).skew25),
     ivRank: ivr.iv_rank === undefined ? null : { rank: tvNum(ivr.iv_rank), pct: tvNum(ivr.iv_percentile), iv30: tvPct(ivr.iv30), days: tvNum(ivr.history_days) },
     exposure: { '0dte': tvSnapExposure(s), all: tvAtasExposure(a) },
     hau, smile, extra,
     vol: tvVolPoint(s), drift: tvDrift(a),
     meta: { source: String((s.meta || {}).source || ''), age: tvNum((s.meta || {}).age_sec) },
   };
+}
+
+/** The expected move of a book, in ETF dollars, and the expiry it belongs to: the nearest one, or the next when the API leaves that
+ *  empty. { em, expiry, today }; null without a move or without knowing whose it is. */
+function tvMove(b) {
+  const o = b && b.opt, f = (o && o.front) || {}, t = (o && o.term && o.term[0]) || {};
+  const own = b && b.em > 0 && f.em > 0, em = own ? b.em : t.em > 0 ? t.em : 0, expiry = (own ? f.expiry : t.expiry) || ''; // the figure and its expiry from one row
+  return em && expiry ? { em, expiry, today: expiry === b.date } : null;
+}
+
+/** The net drift up to a moment (epoch seconds), so a note's money is no newer than its levels; null with fewer than two rows left. */
+function tvDriftTo(drift, end) {
+  if (!drift) return null;
+  const cut = (rows) => (rows || []).filter((r) => r[0] <= end), out = { ...drift, call: cut(drift.call), put: cut(drift.put) };
+  if (drift.price) out.price = cut(drift.price);
+  return out.call.length > 1 ? out : null;
 }
 
 /** The rows of an exposure chart: strikes within ±span of spot (all of them without a spot) that have a value, high to
@@ -386,19 +438,43 @@ function tvMoney(m) {
 
 /** The extra lines a day note keeps with the option levels: the brief first (what to do), then the numbers behind it:
  *  regime, totals, expected move, volatility, dealer hedging. `data` is the plan's data, with `em` (ETF dollars) if known. */
-function tvOptNoteMarkdown(deep, data) {
+function tvOptNoteMarkdown(deep, data, events) {
   if (!deep) return '';
   const r = data && data.ratio, fut = (data && data.future) || '', mult = TV_MULT[fut];
-  const brief = tvBriefMarkdown(tvBrief({ ...data, opt: deep }));
+  const book = { ...data, opt: deep }, br = tvBrief(book);
+  // what the book alone can answer: no order flow is loaded here, and an answer that only says something is missing is left out
+  const answers = br ? tvAnswers({ b: book, br, since: tvSinceOpen(deep.vol, deep.open), events, now: Date.now() }) : [];
+  const brief = tvBriefMarkdown(br, answers);
   const onF = (x) => (r && x !== null ? futTick(fut, x * r).toFixed(2) : String(x));
   const out = brief ? [brief, '', `**${tx('Numbers')}**`, ''] : [];
   const reg = deep.regime.sign ? `${tx(deep.regime.sign === 'negative' ? 'Negative gamma' : 'Positive gamma')}${deep.regime.vsZero ? ` · ${tx(`spot ${deep.regime.vsZero} zero gamma`)}` : ''}` : '';
   if (reg) out.push(`- **${tx('Regime')}:** ${reg}`);
   const tt = deep.totals;
   out.push(`- **${tx('Totals')}:** GEX ${tvMoney(tt.gex)} · DEX ${tvMoney(tt.dex)} · ${tx('Vanna')} ${tvMoney(tt.vex)} · ${tx('Charm')} ${tvMoney(tt.cex)}`);
+  if (deep.front && deep.front.expiry) {
+    const fr = deep.front, fParts = [fr.expiry];
+    if (fr.share !== null) fParts.push(`${Math.round(fr.share * 100)}% ${tx('Share of all GEX').toLowerCase()}`);
+    if (fr.magnet > 0) fParts.push(`${tx('Magnet')} ${onF(fr.magnet)}`);
+    if (fr.pin !== null) fParts.push(`${tx('Pin score')} ${fr.pin}`);
+    out.push(`- **${tx('Front expiry')}:** ${fParts.join(' · ')}`);
+  }
+  if (deep.hau && (deep.hau.flip > 0 || deep.hau.long > 0 || deep.hau.short > 0)) {
+    const hParts = [];
+    if (deep.hau.flip > 0) hParts.push(`${tx('Hau flip')} ${onF(deep.hau.flip)}`);
+    if (deep.hau.long > 0) hParts.push(`${tx('Hau long γ')} ${onF(deep.hau.long)}`);
+    if (deep.hau.short > 0) hParts.push(`${tx('Hau short γ')} ${onF(deep.hau.short)}`);
+    if (deep.hau.net !== null) hParts.push(`${tx('Net')} ${tvMoney(deep.hau.net)}`);
+    out.push(`- **${tx('Hau')}:** ${hParts.join(' · ')}`);
+  }
+  if (deep.drift && deep.drift.call.length && deep.drift.put.length) {
+    const dc = deep.drift.call[deep.drift.call.length - 1][1], dp = deep.drift.put[deep.drift.put.length - 1][1];
+    const m = tvMoneyRead(deep.drift, data.em > 0 && data.spot > 0 ? data.em / data.spot : 0);
+    out.push(`- **${tx('Net drift')}:** ${m && m.code !== 'early' && !answers.some((a) => a.id === 'money') ? `${tx(m.says)} ` : ''}${tx('calls')} ${tvMoney(dc)} · ${tx('puts')} ${tvMoney(dp)}`);
+  }
   const t0 = deep.term[0];
   if (t0 && t0.em) out.push(`- **${tx('Expected move')} (${t0.expiry}):** ±${r ? (t0.em * r).toFixed(0) : t0.em} · ${onF(t0.low)} – ${onF(t0.high)}`);
-  const vol = [t0 && t0.iv !== null ? `ATM IV ${t0.iv}%` : '', deep.ivRank ? `${tx('IV rank')} ${deep.ivRank.rank} · ${tx('IV percentile')} ${deep.ivRank.pct}` : '',
+  const ivr = deep.ivRank || {}, has = (x) => x !== null && x !== undefined;
+  const vol = [t0 && t0.iv !== null ? `ATM IV ${t0.iv}%` : '', has(ivr.rank) ? `${tx('IV rank')} ${ivr.rank}` : '', has(ivr.pct) ? `${tx('IV percentile')} ${ivr.pct}` : '',
     deep.shape ? tx(`Term ${deep.shape}`) : '', deep.skew30 !== null ? `25Δ skew ${deep.skew30}` : ''].filter(Boolean).join(' · ');
   if (vol) out.push(`- **${tx('Volatility')}:** ${vol}`);
   if (deep.hedge.length) {
@@ -415,21 +491,26 @@ function tvOptNoteMarkdown(deep, data) {
 
 /** What a price means, in one line: the first of its names that has something to say, the walls and flips first. */
 const TV_RUNG_NOTES = [
-  [['Call wall'], 'Most call gamma: the usual ceiling. Once price is above it, watch it as support.'],
-  [['Put wall'], 'Most put gamma: the usual floor. A clean break can speed the fall.'],
+  [['Call wall'], 'Most call gamma: price often reacts here. It is not a ceiling.'],
+  [['Put wall'], 'Most put gamma: price often reacts here. Once reached, it gave way more often than it held.'],
   [['Zero gamma', 'Flip', 'Hau flip'], 'Above it dealers tend to damp moves, below it they add to them.'],
-  [['Magnet'], 'The front expiry pulls here: price can drift back to it into the close.'],
+  [['Magnet'], 'The nearest expiry\'s biggest strike: price can drift here late in the day. It is not a pull.'],
   [['Gamma call'], 'A large call gamma strike: likely to slow a rise.'],
   [['Gamma put'], 'A large put gamma strike: a place to watch for a reaction on the way down.'],
   [['Long gamma'], 'Dealer hedging damps moves around here.'],
   [['Short gamma'], 'Dealer hedging adds to moves around here.'],
-  [['Max pain', 'Front max pain'], 'Where the most options expire worthless. A weak pull, mostly near expiry.'],
+  [['Max pain', 'Front max pain'], 'Tested on 500 sessions: it does not pull price. Not a target.'],
   [['OI call', 'OI put', 'OI total'], 'Most open contracts. A marker, not a wall by itself.'],
 ];
 function tvRungNote(names) {
   const has = new Set((names || []).map((n) => n.name));
   const hit = TV_RUNG_NOTES.find(([keys]) => keys.some((k) => has.has(k)));
   return hit ? hit[1] : '';
+}
+
+/** Which layer a level comes from: the Hau readings, the open-interest markers, or the dealers' gamma. Two layers on one price make it worth trading. */
+function tvLevelLayer(name) {
+  return /^Hau/.test(name) ? 'hau' : /^(OI|Max pain|Front max pain)/.test(name) ? 'oi' : 'gamma';
 }
 
 /** Levels -> rungs, high to low: levels at one price share a rung. `book` = { spot, ratio, em } (spot and em on the ETF).
@@ -447,6 +528,8 @@ function tvLadder(levels, book = {}) {
     const k = r.kinds;
     r.kind = k.has('flip') ? 'flip' : k.has('pos') && k.has('neg') ? 'mixed' : k.has('pos') ? 'pos' : k.has('neg') ? 'neg' : 'neutral';
     delete r.kinds;
+    r.layers = new Set(r.names.map((n) => tvLevelLayer(n.name))).size;
+    r.weak = r.names.every((n) => tvLevelLayer(n.name) === 'oi'); // open interest alone: a marker, never a target
     const away = spot ? r.etf - spot : 0;
     r.pts = !spot ? null : ratio ? Math.round(away * ratio * 4) / 4 : Math.round(away * 100) / 100;
     r.pct = spot ? (r.etf / spot - 1) * 100 : null;
@@ -454,7 +537,7 @@ function tvLadder(levels, book = {}) {
     r.inEm = !!(spot && em) && Math.abs(away) <= em + 1e-9;
     r.nearest = '';
   }
-  const above = rungs.filter((r) => r.side === 'above'), below = rungs.filter((r) => r.side === 'below');
+  const above = rungs.filter((r) => r.side === 'above' && !r.weak), below = rungs.filter((r) => r.side === 'below' && !r.weak);
   if (above.length) above[above.length - 1].nearest = 'up';
   if (below.length) below[0].nearest = 'down';
   return rungs;

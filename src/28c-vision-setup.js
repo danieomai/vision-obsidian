@@ -1,7 +1,7 @@
 // ---------- Vision's first-run setup: one full-screen question at a time, skippable, resumable, bilingual ----------
-// What Journalit sets up at the start (its settings show: display name, currency, journal folder, accounts and account types,
-// instruments, setups, mistakes, session windows, checklist and goals, economic-calendar currencies, CSV broker), mapped to what
-// Vision has. It is written fresh in Vision's own look: a tinted full-bleed canvas, huge thin type, hairline fields, mono labels.
+// What the setup asks for: display name, currency, journal folder, accounts and account types,
+// instruments, setups, mistakes, session windows, checklist and goals, economic-calendar currencies, CSV broker. It is in
+// The setup's own style: a tinted full-bleed canvas, huge thin type, hairline fields, mono labels.
 // Progress is kept in settings.setupStep; settings.setupDone is 'done' or 'skipped'. Nothing is required.
 
 const SETUP_STEPS = ['hello', 'obsidian', 'orient', 'screens', 'account', 'session', 'rules', 'day', 'import', 'review', 'numbers', 'data', 'look'];
@@ -129,6 +129,7 @@ class VisionSetup {
     peek.appendChild(liquidLogo(26));
     document.body.appendChild(peek);
     root.addEventListener('scroll', () => peek.classList.toggle('is-tucked', root.scrollTop > 8), { passive: true });
+    if (this.plugin && this.plugin.register) this.plugin.register(() => { document.removeEventListener('keydown', this.key); if (this.root) this.root.remove(); if (this.peek) this.peek.remove(); });
     this.render();
     window.requestAnimationFrame(() => root.classList.add('is-in'));
   }
@@ -155,11 +156,11 @@ class VisionSetup {
     const say = (en, v) => (vi ? v : en);
     root.empty();
     const steps = this.list(), name = steps[this.step];
-    root.style.left = ''; // the orientation step may have moved the canvas aside to show the left panel
+    root.style.removeProperty('left'); // the orientation step may have moved the canvas aside to show the left panel
     root.setAttribute('data-step', name);
     const top = root.createDiv({ cls: 'tvj-setup-top' });
     top.createSpan({ cls: 'tvj-setup-mono', text: `${String(this.step + 1).padStart(2, '0')} / ${String(steps.length).padStart(2, '0')}` });
-    top.createSpan({ cls: 'tvj-setup-mono', text: 'VISION' });
+    brandMark(top, 'tvj-setup-wm');
     const skip = top.createEl('button', { cls: 'tvj-setup-mono tvj-setup-skip', text: say('Skip setup', 'Bỏ qua'), attr: { type: 'button' } });
     skip.addEventListener('click', () => this.leave('skipped'));
     const body = root.createDiv({ cls: 'tvj-setup-body' });

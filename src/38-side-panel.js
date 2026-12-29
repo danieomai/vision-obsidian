@@ -10,8 +10,12 @@ function matchesQuery(text, query) {
   return words.length > 0 && words.every((w) => hay.includes(w));
 }
 /** The written part of a note for searching: no properties, headings, question labels or empty markers. */
-const searchableBody = (content) => String(content || '').replace(/^---\n[\s\S]*?\n---\n?/, '').split('\n')
+const searchableBody = (content) => bodyLines(content)
   .filter((l) => !/^\s*#/.test(l) && !/^\s*\|/.test(l)).join('\n').replace(/\*\*[^*]+\*\*/g, ' ').replace(/_—_/g, ' ');
+
+/** The marker before every row, one kind per theme: numbers (Vision, monopo: a screen's number, a short dash for a row
+ *  that is not a screen), dots (trueLAB), icons (Ultra Max, Cursor and the other themes). */
+const panelMarkerKind = (theme) => (['liquidMidnight', 'liquidMonopo', 'auto', '', undefined].includes(theme) ? 'num' : theme === TL_THEME ? 'dot' : 'icon');
 
 class SidebarView extends ItemView {
   constructor(leaf, plugin) {
@@ -22,7 +26,7 @@ class SidebarView extends ItemView {
     this.searchRun = 0;
   }
   getViewType() { return SIDEBAR_VIEW_TYPE; }
-  getDisplayText() { return tx(isLiquid() ? 'Vision' : 'Quick access'); }
+  getDisplayText() { return tx('Vision'); }
   getIcon() { return 'zap'; }
   async onOpen() {
     this.register(keepLocalized(this.contentEl));
@@ -46,6 +50,7 @@ class SidebarView extends ItemView {
   /** Builds the panel once; later calls redraw the list (or the search results) and keep the search box as it is. */
   render() {
     if (!this.body || !this.body.isConnected) { this.build(); return; }
+    this.labelSearch();
     if (this.query.trim()) this.runSearch();
     else this.drawBody();
   }
@@ -55,17 +60,13 @@ class SidebarView extends ItemView {
     root.addClass('tvj-panel');
     const brand = root.createDiv({ cls: 'tvj-panel-brand' });
     setIcon(brand.createSpan({ cls: 'tvj-panel-mark' }), ICON_STAR_ID);
-    // the Liquid look's glass monogram (the CSS shows it in place of the star there)
+    // the glass monogram (the CSS shows it in place of the star)
     if (typeof document.createElementNS === 'function') brand.createSpan({ cls: 'tvj-panel-lqlogo' }).appendChild(liquidLogo(26));
-    accentTitle(brand, 'span', brandName(), 'tvj-panel-name', 'last'); // the name in the accent, as the screens' titles
-    // Volt Chrome writes the name in the screens' title lettering instead (the CSS shows one or the other)
-    const word = brand.createSpan({ cls: 'tvj-panel-word', attr: { role: 'img', 'aria-label': brandName() } });
-    if (typeof document.createElementNS === 'function') {
-      word.appendChild(neoWordmark('vision', 'tvj-neo-mark tvj-word-b'));
-    }
+    brandMark(brand, 'tvj-panel-wm'); // the name in the accent, as the screens' titles
     const search = root.createDiv({ cls: 'tvj-panel-search' });
     setIcon(search.createSpan({ cls: 'tvj-panel-search-icon' }), 'search');
-    const input = search.createEl('input', { attr: { type: 'search', placeholder: 'Search trades & day notes…', 'aria-label': 'Search trades and day notes', spellcheck: 'false' } });
+    const input = this.searchInput = search.createEl('input', { attr: { type: 'search', spellcheck: 'false' } });
+    this.labelSearch();
     input.value = this.query;
     input.addEventListener('input', () => { this.query = input.value; this.searchLater(); });
     input.addEventListener('keydown', (e) => {
@@ -76,6 +77,11 @@ class SidebarView extends ItemView {
     });
     this.body = root.createDiv({ cls: 'tvj-panel-body' });
     this.drawBody();
+  }
+  /** The search box outlives a redraw, so its words are said again each time. */
+  labelSearch() {
+    this.searchInput.setAttribute('placeholder', tx('Search trades & day notes…'));
+    this.searchInput.setAttribute('aria-label', tx('Search trades and day notes'));
   }
   searchLater() {
     window.clearTimeout(this.searchTimer);
@@ -89,14 +95,26 @@ class SidebarView extends ItemView {
     this.results = found;
     this.drawBody();
   }
-  /** One row: icon, label and an optional count; Enter or Space runs it like a click. */
-  item(list, icon, label, run, opts = {}) {
-    const el = list.createDiv({ cls: 'tvj-panel-item', attr: { role: 'button', tabindex: '0' } });
-    setIcon(el.createSpan({ cls: 'tvj-panel-icon' }), icon);
-    el.createSpan({ cls: 'tvj-panel-label', text: label });
-    if (opts.badge) el.createSpan({ cls: 'tvj-panel-badge', text: String(opts.badge) });
+  /** One row of any list; Enter or Space runs it like a click. */
+  row(list, run, cls = '') {
+    const el = list.createDiv({ cls: `tvj-panel-item${cls ? ` ${cls}` : ''}`, attr: { role: 'button', tabindex: '0' } });
     el.addEventListener('click', run);
     el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); run(); } });
+    return el;
+  }
+  /** The one marker of a row. The themes each have their own kind. */
+  marker(el, icon, index) {
+    let kind = panelMarkerKind(this.plugin.settings.theme);
+    if (kind === 'num') kind = index ? 'index' : 'dash';
+    const mk = el.createSpan({ cls: `tvj-panel-mk tvj-panel-${kind}`, attr: { 'aria-hidden': 'true' } });
+    if (kind === 'icon') setIcon(mk, icon);
+    else if (kind === 'index') mk.setText(index);
+  }
+  /** A row with its marker and label. */
+  item(list, icon, label, run, opts = {}) {
+    const el = this.row(list, run);
+    this.marker(el, icon, opts.index);
+    el.createSpan({ cls: 'tvj-panel-label', text: label });
     return el;
   }
   section(parent, title, count) {
@@ -105,73 +123,76 @@ class SidebarView extends ItemView {
     if (count !== undefined) head.createSpan({ cls: 'tvj-panel-count', text: String(count) });
     return parent.createDiv({ cls: 'tvj-panel-list' });
   }
+  /** Vision's two actions under the search: log a trade, and the trades still waiting for a review. */
+  drawActions(body, pending) {
+    const app = this.app, plugin = this.plugin;
+    const row = body.createDiv({ cls: 'tvj-panel-actions' });
+    row.createEl('button', { cls: 'tvj-panel-act is-main', text: 'New trade', attr: { type: 'button' } })
+      .addEventListener('click', () => new NewTradeModal(app, plugin).open());
+    // with none waiting it says so, and still opens the review queue
+    const review = row.createEl('button', { cls: `tvj-panel-act tvj-panel-review${pending ? '' : ' is-done'}`, attr: { type: 'button' } });
+    review.createSpan({ text: pending ? 'Review' : 'All reviewed' });
+    if (pending) review.createSpan({ cls: 'tvj-panel-act-count', text: String(pending) });
+    review.addEventListener('click', () => new PendingTradeSuggest(app, plugin).open());
+  }
   drawBody() {
     const body = this.body, plugin = this.plugin, app = this.app;
     body.empty();
     if (this.results) { this.drawResults(body); return; }
-    // Screen navigation lives in each dashboard pane's shared top bar. Keep this panel focused on
-    // search, reviews and actions so the same screens are not listed twice side by side.
+    // the two daily actions are on top, so the lists leave them out
     const pending = plugin.getTrades(null, true).filter((x) => !x.trade.reviewed).length;
-    if (isLiquid()) this.drawScreens(body);
+    this.drawActions(body, pending);
+    this.drawScreens(body);
     const reviews = this.section(body, 'Reviews');
-    this.item(reviews, 'calendar-days', "Today's day review", () => new DayReviewModal(app, plugin, isoDay(new Date()), plugin.todayScope()).open());
-    this.item(reviews, 'clipboard-check', 'Trades to review', () => new PendingTradeSuggest(app, plugin).open(), { badge: pending });
+    this.item(reviews, 'notebook-pen', "Today's day review", () => new DayReviewModal(app, plugin, isoDay(new Date()), plugin.todayScope()).open());
     // one card for the week and the month: it opens on the week, and its Period menu switches
     this.item(reviews, 'calendar-range', 'Review card', () => new ReviewCardModal(app, plugin, null, { range: 'week' }).open());
-    this.item(reviews, 'calendar-days', 'Month card', () => new MonthCardModal(app, plugin).open());
-    if (!isLiquid()) this.item(reviews, 'id-card', 'Flex card', () => new FlexCardModal(app, plugin).open());
+    this.item(reviews, 'image', 'Month card', () => new MonthCardModal(app, plugin).open());
     const tools = this.section(body, 'Tools');
-    this.item(tools, 'plus-circle', 'New trade', () => new NewTradeModal(app, plugin).open());
     this.item(tools, 'download', 'Import trades', () => new ImportCsvModal(app, plugin).open());
     this.item(tools, 'merge', 'Combine trades', () => new PyramidModal(app, plugin).open());
     this.item(tools, 'settings', 'Settings', () => plugin.openSettings());
-    if (isLiquid()) return;
-    const tu = this.section(body, 'Tu');
-    for (const [type, name, icon] of TU_VIEW_TYPES) this.item(tu, icon, name, () => plugin.openView(type));
   }
-  /** Vision's navigation: every screen as one big hairline row with its mono index; the open one is marked. */
+  /** Vision's navigation: every screen in order; the open one is marked. */
   drawScreens(body) {
     const list = this.section(body, 'Screens');
-    list.addClass('tvj-panel-screens');
     const now = this.plugin.currentScreen();
     let n = 0;
-    for (const [type, label] of navScreens(true).flatMap((e) => (e[0] === 'analytics' ? [e, ['calendar', 'Calendar']] : [e]))) { // Calendar sits after Analytics
+    for (const [type, label] of navScreens().flatMap((e) => (e[0] === 'analytics' ? [e, ['calendar', 'Calendar']] : [e]))) { // Calendar sits after Analytics
       n += 1;
-      const el = this.item(list, NAV_ICONS[label] || 'circle', tx(label), () => this.plugin.openScreen(type));
+      const el = this.item(list, NAV_ICONS[label] || 'circle', tx(label), () => this.plugin.openScreen(type), { index: String(n).padStart(2, '0') });
       el.addClass('tvj-panel-screen');
       el.setAttribute('data-screen', type);
-      el.prepend(createSpan({ cls: 'tvj-panel-index', text: String(n).padStart(2, '0') }));
       if (type === now) { el.addClass('is-active'); el.setAttribute('aria-current', 'page'); }
     }
   }
+  /** A search result: the same row as the lists, with two lines. */
+  hit(list, icon, run) {
+    const el = this.row(list, run, 'tvj-panel-hit');
+    this.marker(el, icon);
+    return el.createDiv({ cls: 'tvj-panel-hit-body' });
+  }
   drawResults(body) {
     const { trades, days } = this.results;
-    if (!trades.length && !days.length) { body.createDiv({ cls: 'tvj-panel-empty', text: 'Nothing matches.' }); return; }
+    if (!trades.length && !days.length) { body.createDiv({ cls: 'tvj-panel-empty', text: 'No trade or day note matches. Try a symbol, a setup or a word from your notes.' }); return; }
     if (trades.length) {
       const list = this.section(body, 'Trades', trades.length);
       for (const x of trades) {
         const t = x.trade, net = netPnl(t);
-        const el = list.createDiv({ cls: 'tvj-panel-item tvj-panel-hit', attr: { role: 'button', tabindex: '0' } });
+        const el = this.hit(list, t.direction === 'short' ? 'arrow-down-right' : 'arrow-up-right', () => this.plugin.openInSide(x.file));
         const top = el.createDiv({ cls: 'tvj-panel-hit-main' });
         top.createSpan({ text: `${t.symbol} ${tx(t.direction === 'short' ? 'Short' : 'Long')}` });
         top.createSpan({ cls: net < 0 ? 'tvj-neg' : 'tvj-pos', text: money(Math.round(net * 100) / 100) });
         el.createDiv({ cls: 'tvj-panel-hit-sub', text: [`${t.date} ${t.time}`, t.account].filter(Boolean).join(' · ') });
-        const open = () => this.plugin.openInSide(x.file);
-        el.addEventListener('click', open);
-        el.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
       }
     }
     if (days.length) {
       const list = this.section(body, 'Day notes', days.length);
       for (const d of days) {
-        const el = list.createDiv({ cls: 'tvj-panel-item tvj-panel-hit', attr: { role: 'button', tabindex: '0' } });
+        const el = this.hit(list, 'notebook-pen', () => new DayReviewModal(this.app, this.plugin, d.date, d.scope).open());
         el.createDiv({ cls: 'tvj-panel-hit-main', text: d.date });
         el.createDiv({ cls: 'tvj-panel-hit-sub', text: d.owner || tx('All accounts') });
-        const open = () => new DayReviewModal(this.app, this.plugin, d.date, d.scope).open();
-        el.addEventListener('click', open);
-        el.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
       }
     }
   }
 }
-

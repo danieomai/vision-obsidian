@@ -36,7 +36,7 @@ function labSessionChip(win, now = Date.now()) {
 function labChip(head, host) {
   const plugin = host || labPlugin();
   const profile = head && head.querySelector(':scope > .tvj-liquid-profile');
-  if (!plugin || !profile || !isLiquid()) { if (profile) profile.querySelectorAll(':scope > .tvj-lab-chip').forEach((e) => e.remove()); return; }
+  if (!plugin || !profile) { if (profile) profile.querySelectorAll(':scope > .tvj-lab-chip').forEach((e) => e.remove()); return; }
   let chip = profile.querySelector(':scope > .tvj-lab-chip');
   if (!chip) {
     chip = createEl('button', { cls: 'tvj-lab-chip', attr: { type: 'button' } });
@@ -45,10 +45,9 @@ function labChip(head, host) {
     chip.addEventListener('click', () => plugin.openTodayPanel());
     profile.prepend(chip);
   }
-  const s = plugin.settings || {};
-  const today = isoDay(new Date()), now = Date.now(); // the same "today" the Session panel uses, so the two agree
-  const win = sessionPhase({ now, endedByHand: s.sessionEnded === today, startedByHand: s.sessionStarted === today, start: s.sessionStart, end: s.sessionEnd });
-  win.weekend = labWeekend(now, win.startMs);
+  const now = Date.now();
+  const { win } = sessionNow(plugin, now); // the same session the Session panel is on, so the two agree
+  win.weekend = labWeekend(Math.max(now, win.startMs), win.startMs + 1); // the day of the session it names
   const c = labSessionChip(win, now);
   chip.dataset.state = c.state;
   chip.querySelector('.tvj-lab-chip-text').setText(c.text);

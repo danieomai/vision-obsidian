@@ -1,21 +1,5 @@
 // ---------- trophy room: what you have won, and the certificates to prove it ----------
 
-/** Builds the Classic trophy cup SVG element without HTML strings. */
-function cupIconEl() {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 48 48');
-  svg.setAttribute('aria-hidden', 'true');
-  const add = (tag, attrs) => {
-    const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
-    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
-    svg.appendChild(el);
-  };
-  add('path', { d: 'M14 6h20v10c0 7-4.5 12-10 12S14 23 14 16Z', fill: 'currentColor' });
-  add('path', { d: 'M14 9H7v4c0 5 3 8.5 8 9M34 9h7v4c0 5-3 8.5-8 9', fill: 'none', stroke: 'currentColor', 'stroke-width': 3, 'stroke-linecap': 'round' });
-  add('path', { d: 'M21 27h6v8h-6z', fill: 'currentColor' });
-  add('rect', { x: 14, y: 35, width: 20, height: 6, rx: 2, fill: 'currentColor' });
-  return svg;
-}
 const CERT_EXT = /^(png|jpe?g|webp|gif|pdf)$/i;
 const CERT_MAX_BYTES = 15 * 1024 * 1024;
 
@@ -53,6 +37,8 @@ class AccountOverviewModal extends ThemedModal {
     const state = st.blown ? 'breached' : st.passed ? 'passed' : funded && ch && ch.payout && ch.payout.eligible ? 'payout' : !funded && ch && ch.ready ? 'ready' : 'active';
     const headSide = accountHeader(contentEl, a, ch, state, settings.accountInfo, plugin.canRenameAccount(a) ? () => plugin.askRenameAccount(a, (name) => { this.account = name; this.render(); }) : null);
     if (state === 'breached') contentEl.createEl('p', { cls: 'tvj-neg', text: st.auto && ch && ch.reason ? `Breached on ${st.blownOn} — ${ch.reason}.` : `Marked breached on ${st.blownOn}.` });
+    else if (state === 'passed' && st.passedWarning) contentEl.createEl('p', { cls: 'tvj-warn', text: passedBreachWarning(st) });
+    ruleNotice(contentEl, plugin, a, trades, () => this.render());
     // the challenge's stages (a passed evaluation and the step it led to): switch between them to see each one's
     // overview — its numbers, rules, payouts and group
     const chain = stageChain(a, settings.accountInfo);
@@ -75,7 +61,7 @@ class AccountOverviewModal extends ThemedModal {
     const bal = ch || accountBalance(a, trades, settings.accountInfo, settings.payouts);
     const mine = (settings.payouts || []).filter((x) => x.account === a);
     const tiles = dialogStrip(contentEl);
-    const tile = (label, value, cls, sub) => { dialogTile(tiles, label, value, { tone: cls, sub, fit: true }); };
+    const tile = (label, value, cls, sub) => { dialogTile(tiles, label, value, { tone: cls, sub }); };
     if (bal) tile('Balance', money(Math.round(bal.balance)), '', `started at ${money(Math.round(bal.start))}`);
     tile('Net P&L', money(Math.round(s.net)), s.net < 0 ? 'tvj-neg' : 'tvj-pos', `${s.trades} trades · ${s.winRate.toFixed(0)}% win`);
     tile('Payouts', money(Math.round(sum(mine.map(payoutReceived)))), mine.length ? 'tvj-pos' : '', `${mine.length} taken${mine.length ? ` · ${money(Math.round(sum(mine.map((x) => Number(x.amount) || 0))))} off the account` : ''}`);
@@ -88,7 +74,7 @@ class AccountOverviewModal extends ThemedModal {
     const grid = contentEl.createDiv({ cls: 'tvj-overview-grid' });
     const rules = grid.createDiv({ cls: 'tvj-card' });
     rules.createDiv({ cls: 'tvj-card-title', text: 'Rules' });
-    if (ch) ruleLines(rules, ch);
+    if (ch) { ruleLines(rules, ch); boughtRow(rules, plugin, a, ch, () => this.render()); disagreeLines(rules, ch.rules); }
     // what the next step asks for, while still in the evaluation
     const nextStep = ch && ch.rules && ch.rules.stage === 'evaluation' ? nextStepOf(ch.rules, plugin.challengeCatalog || PROP_FIRMS) : null;
     if (nextStep) rules.createEl('p', { cls: 'tvj-muted tvj-next-step', text: `${LANG === 'vi' ? 'Khi tới' : 'Once'} ${nextStep.name}: ${rulesSummary(nextStep.rules)}` });
@@ -103,7 +89,7 @@ class AccountOverviewModal extends ThemedModal {
         const row = box.createDiv({ cls: 'tvj-row' });
         row.createSpan({ text: `${x.date} · ${money(Number(x.amount) || 0)} off the account` });
         const right = row.createSpan();
-        right.createSpan({ cls: 'tvj-pos', text: `${money(payoutReceived(x))}${Number.isFinite(x.split) ? ` (${x.split}%)` : ''}` });
+        right.createSpan({ cls: 'tvj-pos', text: `${money(payoutReceived(x))}${Number.isFinite(x.split) ? ` (${Math.round(x.split * 10) / 10}%)` : ''}` });
         right.createEl('button', { text: '×', attr: { 'aria-label': 'Delete this payout' } }).addEventListener('click', async () => {
           settings.payouts = settings.payouts.filter((y) => y.id !== x.id);
           await plugin.saveData(settings);
@@ -132,7 +118,7 @@ class AccountOverviewModal extends ThemedModal {
       row.createSpan({ cls: netPnl(t) < 0 ? 'tvj-neg' : 'tvj-pos', text: money(Math.round(netPnl(t) * 100) / 100) });
       row.addEventListener('click', () => { this.close(); plugin.openInSide(x.file); });
     }
-    accountButtons(contentEl.createDiv({ cls: 'tvj-options tvj-account-buttons' }), this.app, plugin, a, ch, state, funded, info, () => this.render(), null, headSide, headSide);
+    accountButtons(contentEl.createDiv({ cls: 'tvj-options tvj-account-buttons' }), this.app, plugin, a, ch, state, funded, info, () => this.render(), headSide, headSide);
   }
 
   /** Balance after every trade and payout, with the max-loss line and the target. */
@@ -185,16 +171,19 @@ class AccountOverviewModal extends ThemedModal {
         row.createSpan({ cls: 'tvj-check-value', text: c.value });
         if (c.calc) consistencyCalc({ box: row, name }, c.calc); // the payout's consistency: the same calculator, on this cycle
       }
-      box.createEl('p', { cls: pc.eligible ? 'tvj-pos' : 'tvj-muted', text: pc.eligible
-        ? `Payout ${pc.nth} is open: up to ${money(pc.max)}${pc.min ? ` (at least ${money(pc.min)})` : ''}. You keep ${pc.split}%.`
+      const share = payoutShare(pc, 0);
+      box.createEl('p', { cls: pc.eligible ? 'tvj-pos' : 'tvj-muted', text: pc.eligible && pc.capUnlisted
+        ? (LANG === 'vi' ? `Payout lần ${pc.nth} đã mở: có ${money(pc.max)} để rút (ít nhất ${money(pc.min)}). Quỹ còn giới hạn số tiền của lần này, hãy xem trang của quỹ trước. Bạn nhận ${share}%.`
+          : `Payout ${pc.nth} is open: ${money(pc.max)} is there to ask for (at least ${money(pc.min)}). The firm also limits how much this payout can be: check its page first. You keep ${share}%.`)
+        : pc.eligible ? `Payout ${pc.nth} is open: up to ${money(pc.max)}${pc.min ? ` (at least ${money(pc.min)})` : ''}. You keep ${pc.split}%.`
         : `Payout ${pc.nth} is not open yet: every line above needs a ✓. You keep ${pc.split}%.` });
       const afterLine = payoutRuleLines(pc.policy).find((l) => /^(?:After a payout|Sau mỗi lần payout)/.test(l));
       if (afterLine) box.createEl('p', { cls: 'tvj-muted', text: afterLine });
     }
     if (state === 'breached') return;
     const open = (pc && pc.eligible) || this.anyway;
-    const split = pc ? pc.split : 100;
-    if (!this.amount && pc && pc.eligible) this.amount = String(pc.max);
+    const split = (n) => (pc ? payoutShare(pc, n) : 100);
+    if (!this.amount && pc && pc.eligible && !pc.capUnlisted) this.amount = String(pc.max);
     const form = box.createDiv({ cls: 'tvj-payout-form' });
     const amount = form.createEl('input', { cls: 'tvj-payout-amount', attr: { type: 'number', min: '0', step: '0.01', placeholder: 'Amount ($)', value: this.amount, 'aria-label': 'Amount ($)' } });
     const date = form.createEl('input', { cls: 'tvj-date', attr: { type: 'date', value: this.date, 'aria-label': 'Date' } });
@@ -202,7 +191,7 @@ class AccountOverviewModal extends ThemedModal {
     const keep = box.createDiv({ cls: 'tvj-muted tvj-payout-keep' });
     const preview = () => {
       const n = Number(amount.value);
-      keep.setText(Number.isFinite(n) && n > 0 ? `${money(n)} comes off the account; you receive ${money(Math.round(n * split) / 100)}.` : '');
+      keep.setText(Number.isFinite(n) && n > 0 ? `${money(n)} comes off the account; you receive ${money(Math.round(n * split(n)) / 100)}.` : '');
       go.disabled = !open || !(Number.isFinite(n) && n > 0);
     };
     amount.addEventListener('input', () => { this.amount = amount.value; preview(); });
@@ -212,7 +201,7 @@ class AccountOverviewModal extends ThemedModal {
       const n = Math.round(Number(amount.value) * 100) / 100;
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date.value)) { notify('Pick the date of the payout.'); return; }
       if (pc && pc.eligible && !this.anyway && (n > pc.max + 1e-9 || n < pc.min - 1e-9)) { notify(`The rules allow ${pc.min ? `${money(pc.min)} to ` : 'up to '}${money(pc.max)} now.`); return; }
-      const received = await this.plugin.recordPayout(a, n, date.value, split);
+      const received = await this.plugin.recordPayout(a, n, date.value, split(n));
       notify(`Payout recorded: ${money(n)} off ${a}, ${money(received)} to you.`);
       this.amount = '';
       this.anyway = false;
@@ -229,7 +218,6 @@ class AccountsView extends ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
-    this.showClosed = false;
     this.tab = 'accounts';
     this.trackerPeriod = 'all';
   }
@@ -248,237 +236,12 @@ class AccountsView extends ItemView {
     root.addClass('tvj-dashboard');
     const head = root.createDiv({ cls: 'tvj-head' });
     this.plugin.renderNav(head, ACCOUNTS_VIEW_TYPE);
-    root.toggleClass('tvj-lq-page', isLiquid());
-    if (isLiquid()) { this.renderLiquid(root); return; }
-    const tabs = root.createDiv({ cls: 'tvj-tabs' });
-    for (const [id, label] of [['accounts', 'Accounts'], ['tracker', 'Challenge tracker']]) {
-      withPill(tabs.createEl('button', { text: label, cls: `tvj-tab ${this.tab === id ? 'is-active' : ''}` }), this.tab === id).addEventListener('click', () => { if (this.tab === id) return; smoothly(() => { this.tab = id; this.render(); }, 'tab'); this.plugin.markSidebar(); });
-    }
-    if (this.tab === 'tracker') {
-      this.renderTracker(root);
-      return;
-    }
-    const settings = this.plugin.settings;
-    const info = settings.accountInfo || {};
-    const trades = this.plugin.getTrades().map((x) => x.trade);
-    const accounts = [...new Set([...this.plugin.allAccounts(trades), ...(settings.accounts || [])])].filter((a) => a && a !== NO_ACCOUNT);
-    const rows = accounts.map((a) => {
-      const st = accountStatus(a, trades, info);
-      const ch = challengeStatus(a, trades, info);
-      const funded = isFundedAccount(a, info);
-      const state = st.blown ? 'breached' : st.passed ? 'passed' : funded && ch && ch.payout && ch.payout.eligible ? 'payout' : !funded && ch && ch.ready ? 'ready' : 'active';
-      return { a, st, ch, state, funded };
-    });
-    const order = { payout: 0, ready: 0, active: 1, passed: 2, breached: 3 };
-    rows.sort((x, y) => order[x.state] - order[y.state] || x.a.localeCompare(y.a));
-
-    const actions = root.createDiv({ cls: 'tvj-options tvj-accounts-actions' });
-    newTradeButton(actions, this.app, this.plugin);
-    const addKey = actions.createEl('button', { cls: 'tvj-add-account' });
-    setIcon(addKey.createSpan({ cls: 'tvj-add-account-icon' }), 'plus');
-    addKey.createSpan({ text: tx('Account') });
-    addKey.addEventListener('click', () => new AddAccountModal(this.app, this.plugin, () => rerender(this)).open());
-    actions.createEl('button', { text: 'Balances and status' }).addEventListener('click', () => new BalancesModal(this.app, this.plugin).open());
-
-    // a group's accounts only (the tiles count them too)
-    const groupList = parseGroups(settings.groups).filter((g) => g.accounts.some((a) => accounts.includes(a)));
-    if (!groupList.some((g) => g.name === this.groupView)) this.groupView = '';
-    if (groupList.length) {
-      const seg = root.createDiv({ cls: 'tvj-seg tvj-accounts-groups', attr: { role: 'group', 'aria-label': tx('Groups') } });
-      for (const [name, label] of [['', 'All'], ...groupList.map((g) => [g.name, g.name])]) {
-        seg.createEl('button', { text: name ? label : tx(label), cls: this.groupView === name ? 'is-on' : '' }).addEventListener('click', () => { if (this.groupView === name) return; this.groupView = name; rerender(this); });
-      }
-      if (this.groupView) {
-        const g = groupList.find((x) => x.name === this.groupView);
-        for (let i = rows.length - 1; i >= 0; i--) if (!g.accounts.includes(rows[i].a)) rows.splice(i, 1);
-      }
-    }
-    // counted after the group is chosen, so it matches the cards it shows
-    const closed = rows.filter((r) => r.state === 'passed' || r.state === 'breached').length;
-    if (closed) actions.createEl('button', { text: this.showClosed ? 'Hide passed and breached' : `Show passed and breached (${closed})` }).addEventListener('click', () => { this.showClosed = !this.showClosed; rerender(this); });
-    const count = (s) => rows.filter((r) => r.state === s).length;
-    const tiles = root.createDiv({ cls: 'tvj-tiles' });
-    for (const [label, value, cls, state] of [['Active', count('active') + count('ready'), '', 'active'], ['Payout ready', count('payout'), 'tvj-pos', 'payout'], ['Passed', count('passed'), '', 'passed'], ['Breached', count('breached'), 'tvj-neg', 'breached']]) {
-      const t = tiles.createDiv({ cls: 'tvj-tile' });
-      t.createDiv({ cls: `tvj-tile-label tvj-state-label is-${state}`, text: label }); // the state's dot, as on the cards
-      fitValue(t.createDiv({ cls: `tvj-tile-value ${cls}`, text: String(value) }));
-    }
-    const shown = rows.filter((r) => this.showClosed || r.state === 'active' || r.state === 'ready' || r.state === 'payout');
-    if (!shown.length) {
-      root.createDiv({ cls: 'tvj-card tvj-empty' }).createEl('p', { text: accounts.length ? 'No active accounts. Show passed and breached ones above, or add an account.' : 'No accounts yet — add one, then set its challenge rules.' });
-      return;
-    }
-    // one grid, the cards in the order of their account groups (Funded, Eval…, then the rest); each card names its group
-    const groupsText = this.plugin.settings.groups;
-    const groupOrder = parseGroups(groupsText).map((g) => g.name);
-    const rank = (r) => { const i = groupOrder.indexOf(groupOf(groupsText, r.a)); return i < 0 ? groupOrder.length : i; };
-    const grid = root.createDiv({ cls: 'tvj-accounts-grid' });
-    for (const row of [...shown].sort((p, q) => rank(p) - rank(q))) this.card(grid, row);
+    root.addClass('tvj-lq-page');
+    this.renderLiquid(root);
   }
 
-  card(parent, { a, st, ch, state, funded }) {
-    const settings = this.plugin.settings;
-    const info = settings.accountInfo[a] || {};
-    // the profit target is met (and Advance shows): the card gets a green outline too
-    const met = !funded && (!!(ch && ch.target && ch.targetHit) || state === 'ready') && state !== 'breached' && state !== 'passed';
-    const el = parent.createDiv({ cls: `tvj-card tvj-account-card tvj-pick is-${state}${met ? ' is-target-met' : ''}`, attr: { title: tx('Open the account overview') } });
-    el.addEventListener('click', (e) => { if (!e.target.closest('button, input, select, .tvj-card-costs')) new AccountOverviewModal(this.app, this.plugin, a).open(); });
-    const headSide = accountHeader(el, a, ch, state, settings.accountInfo, this.plugin.canRenameAccount(a) ? () => this.plugin.askRenameAccount(a, () => rerender(this)) : null, { group: groupOf(settings.groups, a) });
-    const line = ruleLine(el);
-    if (state === 'breached') el.createEl('p', { cls: 'tvj-neg', text: st.auto && ch && ch.reason ? `Breached on ${st.blownOn} — ${ch.reason}.` : `Marked breached on ${st.blownOn}.` });
-    if (state === 'passed') el.createEl('p', { cls: 'tvj-muted', text: `Passed on ${info.passed}${info.advancedTo ? ` → ${info.advancedTo}` : ''}.` });
-    if (info.from) el.createEl('p', { cls: 'tvj-muted', text: `Advanced from ${info.from}.` });
 
-    // the balance big, with its cents dimmed, and the net P&L beside it
-    const bal = ch ? { balance: ch.balance, net: ch.net } : accountBalance(a, this.plugin.getTrades().map((x) => x.trade), settings.accountInfo, settings.payouts);
-    if (bal) balanceHero(el, bal.balance, bal.net, `balance:${a}`);
-    if (!ch) {
-      el.createEl('p', { cls: 'tvj-muted', text: 'No challenge rules yet.' });
-    } else {
-      ruleLines(el, ch, { noBalance: true });
-      if (funded && ch.payout && state !== 'breached' && state !== 'passed') {
-        // one short status here; every requirement is in the account overview (a click on the card)
-        const next = ch.payout.checks.find((x) => !x.ok);
-        const plan = payoutPlan(ch.payout);
-        const first = plan && plan.text ? plan.text.split(' · ')[0].replace(/\s*\([^)]*\)/g, '').trim() : '';
-        const shown = line('Payout', ch.payout.eligible ? `${tx('Ready')} · ${tx('up to')} ${money(Math.round(ch.payout.max))}` : first || `${tx('Not yet')}${next ? ` · ${tx(next.label.replace(/\s*\(.*\)$/, ''))}` : ''}`, ch.payout.eligible ? 'tvj-pos' : '');
-        shown.box.addClass('tvj-payout-short');
-        shown.box.setAttribute('title', `${plan && plan.text ? plan.text : next ? `${next.label}: ${next.value}` : ''}\n${tx('Open the account overview for every requirement.')}`);
-      }
-      if (state === 'ready') el.createEl('p', { cls: 'tvj-pos', text: 'Every rule is met — ready for the next stage.' });
-    }
-    el.createDiv({ cls: 'tvj-card-spacer' }); // takes the room a shorter card has left, so its costs line up at the bottom
-    // a demo account cost nothing to track: no Spent line and no cost row on its card
-    if (accountKind(a, settings.accountInfo) !== 'demo') this.costs(el, a, funded);
-    this.buttons(el, a, ch, state, funded, info, headSide);
-  }
 
-  /** What the account cost, right on its card: the total, each cost as a chip (click to edit, × to remove), and
-   *  "+ Cost" beside the total, which opens a type + amount row in place (already focused: type the amount, Enter)
-   *  that adds a cost dated today without a dialog. The row stays folded away until you want it. */
-  costs(el, a, funded) {
-    const plugin = this.plugin;
-    if (!this.costOpen) this.costOpen = new Set();
-    const open = this.costOpen.has(a);
-    const toggle = (on) => { if (on) this.costOpen.add(a); else this.costOpen.delete(a); rerender(this); };
-    const mine = (plugin.settings.costs || []).filter((x) => x.account === a).sort((p, q) => String(p.date).localeCompare(String(q.date)));
-    const box = el.createDiv({ cls: 'tvj-card-costs' });
-    const spent = ruleLine(box)('Spent', mine.length ? cents(sum(mine.map((x) => Number(x.amount) || 0))) : '—');
-    const more = createEl('button', { cls: 'tvj-cost-add', text: open ? 'Cancel' : '+ Cost', attr: { 'aria-expanded': String(open) } });
-    spent.name.insertAdjacentElement('afterend', more);
-    more.addEventListener('click', (e) => { e.stopPropagation(); toggle(!open); });
-    if (mine.length) {
-      const chips = box.createDiv({ cls: 'tvj-cost-chips' });
-      for (const x of mine) {
-        const chip = chips.createSpan({ cls: 'tvj-cost-chip', attr: { title: [x.date, x.note].filter(Boolean).join(' · ') } });
-        chip.createSpan({ text: `${tx(COST_KINDS[x.kind] || COST_KINDS.other)} ${cents(Number(x.amount) || 0)}` });
-        chip.addEventListener('click', () => new CostModal(this.app, plugin, x, () => rerender(this)).open());
-        chip.createEl('button', { text: '×', attr: { 'aria-label': 'Remove this cost' } }).addEventListener('click', (e) => {
-          e.stopPropagation();
-          plugin.deleteCost(x.id);
-        });
-      }
-    }
-    if (!open) return;
-    const form = box.createDiv({ cls: 'tvj-cost-inline' });
-    const kind = form.createEl('select', { cls: 'dropdown', attr: { 'aria-label': 'Type' } });
-    for (const [k, label] of Object.entries(COST_KINDS)) kind.createEl('option', { text: label, value: k });
-    kind.value = mine.length ? 'reset' : funded ? 'activation' : 'eval';
-    const amount = form.createEl('input', { attr: { type: 'number', min: '0', step: '0.01', placeholder: 'Amount ($)', 'aria-label': 'Amount ($)' } });
-    const add = async () => {
-      const n = Math.round(Number(amount.value) * 100) / 100;
-      if (!amount.value || !Number.isFinite(n) || n <= 0) {
-        notify('Type the amount you paid.');
-        amount.focus();
-        return;
-      }
-      this.costOpen.delete(a); // the row folds away again once the cost is in
-      await plugin.saveCost({ date: isoDay(new Date()), account: a, firm: '', kind: kind.value, amount: n, note: '' });
-      notify(`Cost added: ${cents(n)}`);
-    };
-    form.createEl('button', { text: 'Add cost', cls: 'mod-cta' }).addEventListener('click', add);
-    amount.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); if (e.key === 'Escape') { e.stopPropagation(); toggle(false); } });
-    window.setTimeout(() => amount.focus(), 60);
-  }
-
-  buttons(el, a, ch, state, funded, info, headSide) {
-    const row = el.createDiv({ cls: 'tvj-options tvj-account-buttons' });
-    accountButtons(row, this.app, this.plugin, a, ch, state, funded, info, () => this.render(), () => new AccountOverviewModal(this.app, this.plugin, a).open(), null, headSide);
-    if (!row.children.length) row.remove(); // nothing left at the bottom (Advance sits in the header): no empty row
-  }
-
-  /** Challenge tracker: what the evaluations, activation fees and resets cost against the payouts received, the ROI,
-   *  per firm, and every cost and payout of the chosen period. */
-  renderTracker(root) {
-    const plugin = this.plugin, settings = plugin.settings;
-    // what Demo accounts cost and paid is left out: they are practice, not money spent
-    const demo = demoAccountsOf(settings.accountInfo);
-    const costs = (settings.costs || []).filter((x) => !demo.has(x.account)), payouts = (settings.payouts || []).filter((x) => !demo.has(x.account));
-    const actions = root.createDiv({ cls: 'tvj-options tvj-accounts-actions' });
-    actions.createEl('button', { text: '+ Cost', cls: 'mod-cta' }).addEventListener('click', () => new CostModal(this.app, plugin, null, () => rerender(this)).open());
-    plugin.periodSelect(actions, [...costs, ...payouts], this.trackerPeriod, (v) => { this.trackerPeriod = v; this.render(); });
-    const shownCosts = filterPeriod(costs, this.trackerPeriod), shownPayouts = filterPeriod(payouts, this.trackerPeriod);
-    if (!shownCosts.length && !shownPayouts.length) {
-      root.createDiv({ cls: 'tvj-card tvj-empty' }).createEl('p', { text: costs.length || payouts.length
-        ? 'No costs or payouts in this period.'
-        : 'No costs yet. Add what each evaluation cost, plus activation fees and resets, and this shows what you spent, what the payouts brought back and your ROI.' });
-      return;
-    }
-    const t = challengeTracker(shownCosts, shownPayouts, settings.accountInfo);
-    const tiles = root.createDiv({ cls: 'tvj-tiles' });
-    const tile = (label, value, cls, sub) => {
-      const el = tiles.createDiv({ cls: 'tvj-tile' });
-      el.createDiv({ cls: 'tvj-tile-label', text: label });
-      fitValue(el.createDiv({ cls: `tvj-tile-value ${cls || ''}`, text: value }));
-      if (sub) el.createDiv({ cls: 'tvj-tile-sub', text: sub });
-    };
-    const extras = [['activation', t.activations], ['reset', t.resets], ['other', t.others]].filter(([, n]) => n).map(([k, n]) => `${tx(COST_KINDS[k])} ×${n}`).join(' · ');
-    const tone = (n) => (n > 0 ? 'tvj-pos' : n < 0 ? 'tvj-neg' : '');
-    tile('Spent on evaluations', cents(t.evals), '', `${t.bought} bought`);
-    tile('Activation fees & resets', cents(t.extra), '', extras || 'none');
-    tile('Payouts received', cents(t.received), t.received > 0 ? 'tvj-pos' : '', `${t.payoutCount} payout${t.payoutCount === 1 ? '' : 's'}`);
-    tile('Net', signedMoney(t.net), tone(t.net), `spent ${cents(t.spent)}`);
-    tile('ROI', roiText(t.roi), tone(t.net), 'net ÷ spent');
-    root.createEl('p', { cls: 'tvj-muted tvj-tracker-note', text: 'ROI = (payouts received − money spent) ÷ money spent. Payouts count what you received after the split.' });
-
-    if (t.firms.length) {
-      const box = root.createDiv({ cls: 'tvj-card tvj-scroll' });
-      box.createDiv({ cls: 'tvj-card-title', text: 'By firm' });
-      const table = box.createEl('table', { cls: 'tvj-table' });
-      const hr = table.createEl('thead').createEl('tr');
-      // money lines up on the right, so amounts compare at a glance; each firm with its logo when the list has one
-      for (const [h, cls] of [['Firm', ''], ['Evaluations', 'tvj-col-opt tvj-num'], ['Activation & resets', 'tvj-col-opt tvj-num'], ['Spent', 'tvj-num'], ['Payouts', 'tvj-num'], ['Net', 'tvj-num'], ['ROI', 'tvj-num']]) hr.createEl('th', { text: h, cls });
-      const body = table.createEl('tbody');
-      for (const r of t.firms) {
-        const tr = body.createEl('tr');
-        const firmCell = tr.createEl('td', { cls: 'tvj-firm-cell' });
-        if (FIRM_LOGOS[r.firm]) firmCell.createEl('img', { cls: 'tvj-acct-logo', attr: { src: FIRM_LOGOS[r.firm], alt: '' } });
-        else firmCell.createSpan({ cls: 'tvj-acct-logo is-blank' }); // keeps the names lined up
-        firmCell.appendText(r.firm || tx('No firm'));
-        tr.createEl('td', { text: `${cents(r.evals)} (${r.bought})`, cls: 'tvj-col-opt tvj-num' });
-        tr.createEl('td', { text: cents(r.extra), cls: 'tvj-col-opt tvj-num' });
-        tr.createEl('td', { text: cents(r.spent), cls: 'tvj-num' });
-        tr.createEl('td', { text: cents(r.received), cls: `tvj-num ${r.received > 0 ? 'tvj-pos' : ''}` });
-        tr.createEl('td', { text: signedMoney(r.net), cls: `tvj-num ${tone(r.net)}` });
-        tr.createEl('td', { text: roiText(r.roi), cls: `tvj-num ${tone(r.net)}` });
-      }
-    }
-
-    const ledger = root.createDiv({ cls: 'tvj-card' });
-    ledger.createDiv({ cls: 'tvj-card-title', text: 'Costs and payouts' });
-    const entries = [...shownCosts.map((x) => ({ x, cost: true })), ...shownPayouts.map((x) => ({ x, cost: false }))]
-      .sort((p, q) => String(q.x.date).localeCompare(String(p.x.date)) || (p.cost === q.cost ? 0 : p.cost ? 1 : -1));
-    for (const { x, cost } of entries) {
-      if (cost) costRow(ledger, x, () => new CostModal(this.app, plugin, x, () => rerender(this)).open(), true);
-      else {
-        const row = ledger.createDiv({ cls: 'tvj-row tvj-pick' });
-        const left = row.createSpan();
-        left.createSpan({ text: `${x.date} · ${tx('Payout')}${x.account ? ` · ${x.account}` : ''}` });
-        row.createSpan({ cls: 'tvj-pos', text: `+${cents(payoutReceived(x))}` });
-        if (x.account) row.addEventListener('click', () => new AccountOverviewModal(this.app, plugin, x.account).open());
-      }
-    }
-  }
 }
 
 /** One cost as a row: date, type (and account), note; a click opens it for editing. */
@@ -539,16 +302,16 @@ function withCents(el, amount, key) {
     strips.push([strip, p.to, plan.length - 1 - i]);
   });
   // the next frame starts the slide; the far right lands first and each digit to its left a beat later
-  requestAnimationFrame(() => requestAnimationFrame(() => {
+  window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
     for (const [strip, to, fromRight] of strips) {
       strip.style.transition = `transform ${ROLL_MS}ms cubic-bezier(0.2, 0.8, 0.2, 1) ${Math.min(fromRight, 8) * 35}ms`;
       strip.style.transform = `translateY(${-to * 10}%)`;
     }
   }));
   // hand-off: the glow fades back in (tvj-settling) and the light sweep picks up mid-rest (tvj-rolled), so nothing jumps
-  setTimeout(() => {
+  window.setTimeout(() => {
     el.addClass('tvj-settling', 'tvj-rolled'); el.removeClass('tvj-rolling'); el.removeAttribute('aria-label'); plain();
-    setTimeout(() => el.removeClass('tvj-settling'), 600);
+    window.setTimeout(() => el.removeClass('tvj-settling'), 600);
   }, ROLL_MS + 8 * 35 + 120);
   return el;
 }
@@ -563,15 +326,6 @@ function rollPlan(prev, next) {
     const o = old[old.length - (chars.length - i)];
     return { ch, from: o && /[0-9]/.test(o) ? Number(o) : 0, to: Number(ch) };
   });
-}
-function balanceHero(el, balance, net, key) {
-  const row = el.createDiv({ cls: 'tvj-acct-hero' });
-  const left = row.createDiv();
-  left.createDiv({ cls: 'tvj-tile-label', text: 'Balance' });
-  withCents(left.createDiv({ cls: 'tvj-acct-balance' }), balance, key);
-  const right = row.createDiv({ cls: 'tvj-acct-net' });
-  right.createDiv({ cls: 'tvj-tile-label', text: 'Net P&L' });
-  right.createDiv({ cls: `tvj-acct-net-value ${net < 0 ? 'tvj-neg' : 'tvj-pos'}`, text: `${net > 0 ? '+' : ''}${money(Math.round(net * 100) / 100)}` });
 }
 
 function accountHeader(el, a, ch, state, accountInfo, onRename, opts = {}) {
@@ -776,21 +530,28 @@ function ruleLines(el, ch, opts = {}) {
     consistencyCalc(shown, consistencyPlan({ best: ch.bestDay, net: ch.net, limit: ch.consistencyLimit, target: ch.target }));
   }
   if (ch.maxContractsNow) line('Position size', `up to ${ch.maxContractsNow} contract${ch.maxContractsNow === 1 ? '' : 's'}${ch.oversize.length ? ` · ${ch.oversize.length} trade${ch.oversize.length === 1 ? '' : 's'} over the limit` : ''}`, ch.oversize.length ? 'tvj-warn' : '', undefined, undefined, 'size');
+  if (ch.microsOnly) {
+    const over = ch.oversize.length;
+    line('Position size', LANG === 'vi' ? `tối đa ${ch.microsOnly} micro, không dùng mini${over ? ` · ${over} lệnh vượt` : ''}` : `up to ${ch.microsOnly} micros, no minis${over ? ` · ${over} trade${over === 1 ? '' : 's'} over the limit` : ''}`, over ? 'tvj-warn' : '');
+  }
+  if (ch.dailyProfitCap) line('Profit that counts today', `${money(Math.round(Math.max(0, ch.todayPnl)))} / ${money(ch.dailyProfitCap)}`, ch.todayPnl >= ch.dailyProfitCap * 0.8 ? 'tvj-warn' : '', Math.max(0, ch.todayPnl) / ch.dailyProfitCap, ch.todayPnl >= ch.dailyProfitCap * 0.8 ? 'is-warn' : '');
+  if (ch.ends && !ch.breachedOn) line('Evaluation ends', evaluationEndText(ch.ends), ch.ends.on && ch.ends.left <= EVALUATION_WARN ? 'tvj-warn' : '');
   if (ch.reviewDays.length) line('Live review', `${ch.reviewDays.length} day${ch.reviewDays.length === 1 ? '' : 's'} above ${money(ch.rules.reviewDayProfit)}`, 'tvj-warn');
   // going quiet: only once it is close to the firm's limit
   const pr = practicalRules(ch.rules);
-  if (pr.inactivityDays && ch.lastTrade && !ch.breachedOn) {
-    const idle = daysBetween(ch.lastTrade, isoDay(new Date()));
-    if (idle >= pr.inactivityDays - 5) line('Inactivity', LANG === 'vi' ? `${idle} / ${pr.inactivityDays} ngày không có lệnh` : `${idle} of ${pr.inactivityDays} days without a trade`, 'tvj-warn', idle / pr.inactivityDays, 'is-warn', 'inactivity');
-  }
+  const quiet = ch.breachedOn ? null : quietWarning(pr, ch.lastDay, isoDay(new Date()));
+  if (quiet && quiet.period) {
+    const week = quiet.period === 'week';
+    line('Inactivity', LANG === 'vi' ? `${week ? 'Tuần' : 'Tháng'} này chưa có lệnh · còn ${quiet.left} ngày giao dịch` : `No trade this ${quiet.period} yet · ${quiet.left} trading ${quiet.left === 1 ? 'day' : 'days'} left`, 'tvj-warn', undefined, undefined, week ? 'inactivityWeek' : 'inactivityMonth');
+  } else if (quiet) line('Inactivity', LANG === 'vi' ? `${quiet.idle} / ${quiet.days} ngày không có lệnh` : `${quiet.idle} of ${quiet.days} days without a trade`, 'tvj-warn', quiet.idle / quiet.days, 'is-warn', 'inactivity');
 }
 /** Rules, Advance (evaluations only), Mark breached and their undo buttons. */
-function accountButtons(buttons, app, plugin, a, ch, state, funded, info, onDone, openOverview, breachHost, advanceHost) {
+function accountButtons(buttons, app, plugin, a, ch, state, funded, info, onDone, breachHost, advanceHost) {
   const settings = plugin.settings;
   // Mark breached / Undo breach: only in the overview's header (`breachHost`); the card leaves them to the overview
   const breachAt = breachHost;
   // on the card, a click opens the overview, and the rules came with + Account; the overview keeps a Rules button
-  if (!openOverview) buttons.createEl('button', { text: ch ? 'Rules' : 'Set rules' }).addEventListener('click', () => new ChallengeRulesModal(app, plugin, a, onDone).open());
+  buttons.createEl('button', { text: ch ? 'Rules' : 'Set rules' }).addEventListener('click', () => new ChallengeRulesModal(app, plugin, a, onDone).open());
   const put = async (patch) => {
     const next = { ...(settings.accountInfo[a] || {}), ...patch };
     for (const k of Object.keys(patch)) if (patch[k] === null) delete next[k];

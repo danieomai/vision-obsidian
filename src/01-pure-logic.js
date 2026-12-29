@@ -1,11 +1,13 @@
 // ---------- pure logic (also used by the tests) ----------
 
+/** Money to the cent, never minus zero: 0.1 + 0.2 - 0.3 is 0, not a sliver that counts as a win or a loss. */
+const toCent = (n) => Math.round(n * 100) / 100 + 0;
 const sign = (t) => (t.direction === 'long' ? 1 : -1);
 const grossPnl = (t) => (t.exit - t.entry) * sign(t) * t.qty * t.pointValue;
 /** What the prices say the trade made, after fees. */
-const computedPnl = (t) => grossPnl(t) - t.fees;
+const computedPnl = (t) => toCent(grossPnl(t) - t.fees);
 /** Net P&L. A result typed in by hand (pnlOverride: the figure the broker shows, fees included) wins over the maths. */
-const netPnl = (t) => (Number.isFinite(t.pnlOverride) ? t.pnlOverride : computedPnl(t));
+const netPnl = (t) => (Number.isFinite(t.pnlOverride) ? toCent(t.pnlOverride) : computedPnl(t));
 
 function rMultiple(t) {
   if (t.stop === null) return null;
@@ -20,6 +22,8 @@ const byTime = (a, b) => {
   return a.time === b.time ? 0 : `${a.time}`.localeCompare(`${b.time}`);
 };
 const sum = (xs) => xs.reduce((a, b) => a + b, 0);
+/** What some trades made together, to the cent. */
+const sumPnl = (trades) => toCent(sum(trades.map(netPnl)));
 
 /** Average RR: for one account, the average winning trade ÷ the average losing trade (total profit ÷ total loss
  *  would be the profit factor, which also counts how often you win). Several accounts together show the plain
@@ -36,10 +40,10 @@ function rewardRisk(trades) {
   const ratios = [];
   for (const list of byAccount.values()) {
     const pnl = list.map(netPnl);
-    const wins = pnl.filter((p) => p > 0), losses = pnl.filter((p) => p < 0);
+    const wins = pnl.filter((p) => vcOutcome(p) === 'win'), losses = pnl.filter((p) => vcOutcome(p) === 'loss');
     if (losses.length) { ratios.push(wins.length ? (sum(wins) / wins.length) / (-sum(losses) / losses.length) : 0); continue; }
     // no loss yet: the risk is what the stops put at stake, so the winners' R-multiples stand in
-    const rs = list.filter((t) => netPnl(t) > 0).map(rMultiple).filter((r) => r !== null);
+    const rs = list.filter((t) => vcOutcome(netPnl(t)) === 'win').map(rMultiple).filter((r) => r !== null);
     if (rs.length) ratios.push(sum(rs) / rs.length);
   }
   return { rr: ratios.length ? sum(ratios) / ratios.length : null, accounts: ratios.length };
@@ -48,30 +52,59 @@ function rewardRisk(trades) {
 /** "Avg win RR": the average R-multiple of the winning trades (reward over the risk their stop set). The one definition the Dashboard, the
  *  Journal and Analytics share. Winners without a stop are left out; null when no winner has one. */
 function avgWinR(trades) {
-  const rs = trades.filter((t) => netPnl(t) > 0).map((t) => rMultiple(t)).filter((r) => r !== null && Number.isFinite(r));
+  const rs = trades.filter((t) => vcOutcome(netPnl(t)) === 'win').map((t) => rMultiple(t)).filter((r) => r !== null && Number.isFinite(r));
   return rs.length ? sum(rs) / rs.length : null;
 }
 
+/** What the other stats leave out: the longest win and loss runs (and the run you are on), how many days ended green, how much of the
+ *  gross profit one day carries, payoff (average win over average loss) and recovery (net over the deepest drawdown). A break-even
+ *  trade neither lengthens nor ends a run. Every field is null when there is nothing to measure. */
+function edgeStats(trades) {
+  const list = [...trades].sort(byTime);
+  let run = 0, bestWin = 0, bestLoss = 0;
+  const days = new Map();
+  for (const t of list) {
+    const p = netPnl(t);
+    const outcome = vcOutcome(p);
+    if (outcome === 'win') run = Math.max(run, 0) + 1; else if (outcome === 'loss') run = Math.min(run, 0) - 1;
+    bestWin = Math.max(bestWin, run);
+    bestLoss = Math.max(bestLoss, -run);
+    if (t.date) days.set(t.date, toCent((days.get(t.date) || 0) + p));
+  }
+  const totals = [...days.values()];
+  const green = totals.filter((v) => vcOutcome(v) === 'win');
+  const gross = sum(green);
+  const s = computeStats(list);
+  return {
+    bestWin, bestLoss, run, days: totals.length, greenDays: green.length,
+    greenRate: totals.length ? (green.length / totals.length) * 100 : null,
+    bestDayShare: gross > 0 ? (Math.max(...green) / gross) * 100 : null,
+    payoff: s.avgWin > 0 && s.avgLoss < 0 ? s.avgWin / -s.avgLoss : null,
+    recovery: s.maxDrawdown > 0 ? s.net / s.maxDrawdown : null,
+  };
+}
+
+/** The win rate, one definition for every screen: wins ÷ (wins + losses), in percent. A break-even trade is in neither; 0 when none is decided. */
+const winRateOf = (wins, losses) => (wins + losses ? (wins / (wins + losses)) * 100 : 0);
+
 function computeStats(trades) {
   const pnl = [...trades].sort(byTime).map(netPnl);
-  const be = MONEY_FX.breakEven > 0 ? MONEY_FX.breakEven : 0; // a win or loss smaller than the break-even range counts as break-even
-  const wins = pnl.filter((p) => p > be);
-  const losses = pnl.filter((p) => p < -be);
+  const wins = pnl.filter((p) => vcOutcome(p) === 'win');
+  const losses = pnl.filter((p) => vcOutcome(p) === 'loss');
   const rs = trades.map(rMultiple).filter((r) => r !== null);
   let equity = 0, peak = 0, maxDrawdown = 0;
   for (const p of pnl) {
-    equity += p;
+    equity = toCent(equity + p);
     peak = Math.max(peak, equity);
-    maxDrawdown = Math.max(maxDrawdown, peak - equity);
+    maxDrawdown = Math.max(maxDrawdown, toCent(peak - equity));
   }
-  const decided = wins.length + losses.length;
   return {
-    trades: trades.length, wins: wins.length, losses: losses.length, net: sum(pnl),
-    winRate: decided ? (wins.length / decided) * 100 : 0,
+    trades: trades.length, wins: wins.length, losses: losses.length, net: equity,
+    winRate: winRateOf(wins.length, losses.length),
     profitFactor: losses.length ? sum(wins) / -sum(losses) : null,
     avgWin: wins.length ? sum(wins) / wins.length : 0,
     avgLoss: losses.length ? sum(losses) / losses.length : 0,
-    expectancy: trades.length ? sum(pnl) / trades.length : 0,
+    expectancy: trades.length ? equity / trades.length : 0,
     avgR: rs.length ? sum(rs) / rs.length : null, // average R-multiple (needs stops); the rank formula uses it
     rr: rewardRisk(trades).rr, rrAccounts: rewardRisk(trades).accounts,
     maxDrawdown,
@@ -99,20 +132,37 @@ function rulerTicks(rows, half = 30, breakEven = 0) {
   });
 }
 
+/** win, loss or even: a result inside the break-even range (Style > Money) counts as break-even. */
+function vcOutcome(pnl) {
+  const be = MONEY_FX.breakEven > 0 ? MONEY_FX.breakEven : 0;
+  if (!(Math.abs(pnl) > be) || pnl === 0) return 'even';
+  return pnl > 0 ? 'win' : 'loss';
+}
 /** The colour class of a result: green, red, or the break-even colour when it is zero or inside the break-even range (Style > Money). */
 const pnlClass = (n) => (n === 0 || Math.abs(n) <= MONEY_FX.breakEven ? 'tvj-even' : n < 0 ? 'tvj-neg' : 'tvj-pos');
+const withMinus = (n, shown) => (n < 0 && /[1-9]/.test(shown) ? `−${shown}` : shown); // never "−$0"
 /** An amount in dollars, always (prop firm rules and plan prices stay in dollars). */
 const moneyUsd = (n) => {
   const abs = Math.abs(n);
   const cents = Math.round(abs * 100) % 100 !== 0;
-  return `${n < 0 ? '−' : ''}$${(cents ? MONEY_CENTS : MONEY_WHOLE).format(abs)}`;
+  return withMinus(n, `$${(cents ? MONEY_CENTS : MONEY_WHOLE).format(abs)}`);
 };
 /** An amount in the chosen currency: the figures are kept in dollars and converted when shown. */
 const money = (n) => {
   if (MONEY_FX.rate === 1 && MONEY_FX.symbol === '$') return moneyUsd(n);
   const abs = Math.abs(n * MONEY_FX.rate);
   const cents = !MONEY_FX.whole && Math.round(abs * 100) % 100 !== 0;
-  return `${n < 0 ? '−' : ''}${MONEY_FX.symbol}${(cents ? MONEY_CENTS : MONEY_WHOLE).format(MONEY_FX.whole ? Math.round(abs) : abs)}`;
+  return withMinus(n, `${MONEY_FX.symbol}${(cents ? MONEY_CENTS : MONEY_WHOLE).format(MONEY_FX.whole ? Math.round(abs) : abs)}`);
+};
+/** An amount in the chosen currency without its cents: "$1,250", "−$300". */
+const moneyWhole = (n) => withMinus(n, `${MONEY_FX.symbol}${MONEY_WHOLE.format(Math.round(Math.abs(n * MONEY_FX.rate)))}`);
+/** An amount in the chosen currency, always with its cents: "$1,250.00" (a currency without cents stays whole). */
+const moneyCents = (n) => (MONEY_FX.whole ? moneyWhole(n) : withMinus(n, `${MONEY_FX.symbol}${MONEY_CENTS.format(Math.abs(n * MONEY_FX.rate))}`));
+/** An amount for tight places, "$1.2k": cut to thousands from `from` on, with one decimal below `fine` (a dong amount goes on to millions). */
+const moneyShort = (n, { from = 1000, fine = 10000, k = 'k' } = {}) => {
+  const abs = Math.abs(n * MONEY_FX.rate);
+  if (MONEY_FX.whole && abs >= 1e6) return withMinus(n, `${MONEY_FX.symbol}${(abs / 1e6).toFixed(abs >= 1e7 ? 0 : 1)}M`);
+  return abs >= from ? withMinus(n, `${MONEY_FX.symbol}${(abs / 1000).toFixed(abs >= fine ? 0 : 1)}${k}`) : moneyWhole(n);
 };
 const yamlString = (s) => JSON.stringify(s);
 const yamlList = (xs) => `[${xs.map(yamlString).join(', ')}]`;
@@ -137,6 +187,7 @@ function tradeToMarkdown(t, folder) {
   const r = rMultiple(t);
   const front = [
     'type: tv-trade', `id: ${yamlString(t.id)}`, `date: ${t.date}`, `time: ${yamlString(t.time)}`,
+    ...(t.clockZone ? [`clock: ${yamlString(t.clockZone)}`] : []), // the clock date and time are on, when an import kept them on another than this computer's
     `symbol: ${yamlString(t.symbol)}`, `direction: ${t.direction}`, `entry: ${t.entry}`, `exit: ${t.exit}`,
     `stop: ${t.stop === null ? '' : t.stop}`, `qty: ${t.qty}`, `pointValue: ${t.pointValue}`, `fees: ${t.fees}`,
     `duration: ${Number.isFinite(t.duration) && t.duration > 0 ? Math.round(t.duration) : ''}`,
@@ -171,10 +222,10 @@ function tradeToMarkdown(t, folder) {
   if (Number.isFinite(t.mfe)) review.push(`mfe: ${t.mfe}`);
   if (t.exitReason) review.push(`exitReason: ${yamlString(t.exitReason)}`);
   if (review.length) front.splice(front.findIndex((l) => l.startsWith('reviewed:')), 0, ...review);
-  const body = ['## Thesis', t.thesis || '_—_', '', '## Notes', t.notes || '_—_'];
+  const body = ['## Thesis', noteText(t.thesis) || '_—_', '', '## Notes', noteText(t.notes) || '_—_'];
   if (t.review.length) {
     body.push('', '## Review');
-    for (const a of t.review) body.push(`- **${a.question}** ${a.answer}`);
+    for (const a of t.review) body.push(noteText(`- **${a.question}** ${a.answer}`));
   }
   return `---\n${front.join('\n')}\n---\n\n${body.join('\n')}\n`;
 }
@@ -397,8 +448,9 @@ function rulesKeptStats(trades, setup) {
 }
 
 /** The rules-kept streak: days in a row where every trade kept its rules (no rule missed, no mistake, plan followed) and the day stayed
- *  within maxTrades (0 or unset = no limit). Days with a trade still unreviewed are not judged yet: they neither add nor break.
- *  Missed and backtest trades do not count. Money is never looked at. Returns { cur, best, days } (days judged). */
+ *  within maxTrades (0 or unset = no limit; a trade copied to several accounts is one). Days with a trade still unreviewed are not
+ *  judged yet: they neither add nor break. Missed and backtest trades do not count. Money is never looked at.
+ *  Returns { cur, best, days } (days judged). */
 function rulesStreak(trades, maxTrades = 0) {
   const byDay = new Map();
   for (const t of trades) { if (!isCounted(t) || !t.date) continue; if (!byDay.has(t.date)) byDay.set(t.date, []); byDay.get(t.date).push(t); }
@@ -408,7 +460,7 @@ function rulesStreak(trades, maxTrades = 0) {
     const list = byDay.get(d);
     if (list.some((t) => !t.reviewed)) continue;
     days++;
-    const kept = list.every((t) => !(t.rulesBroken || []).length && !(t.mistakes || []).length && t.followedPlan !== false) && !(limit > 0 && list.length > limit);
+    const kept = list.every((t) => !(t.rulesBroken || []).length && !(t.mistakes || []).length && t.followedPlan !== false) && !(limit > 0 && onceEach(list).length > limit);
     cur = kept ? cur + 1 : 0;
     best = Math.max(best, cur);
   }
@@ -516,14 +568,26 @@ function uniqueTags(names) {
   return names.map((x) => String(x || '').trim()).filter((x) => x && !seen.has(x.toLowerCase()) && seen.add(x.toLowerCase()));
 }
 
+/** A fixed offset from UTC as a note's `clock` writes it: "-06:00", "+05:30". */
+const CLOCK_OFFSET = /^([+-])(0\d|1[0-4]):([0-5]\d)$/;
+/** A note's `clock`: a fixed offset or the name of a time zone, or '' for anything else (then it is this computer's clock). */
+function knownZone(value) {
+  const zone = typeof value === 'string' ? value.trim() : '';
+  if (CLOCK_OFFSET.test(zone)) return zone;
+  if (!zone || /^[+-]/.test(zone)) return '';
+  try { new Intl.DateTimeFormat('en-US', { timeZone: zone }); return zone; } catch { return ''; }
+}
+
 /** Frontmatter of a trade note -> trade object, or null when the note is not a usable trade. */
 function tradeFromFrontmatter(fm) {
   if (!fm || fm.type !== 'tv-trade') return null;
-  const num = (v) => (v === null || v === undefined || v === '' ? NaN : Number(v));
+  // a figure typed into the note by hand can have a comma for the decimals ("1,5") or for thousands ("21,050.25")
+  const num = (v) => (v === null || v === undefined || v === '' ? NaN : Number.isFinite(Number(v)) || typeof v !== 'string' ? Number(v) : /^[-+$€£\d.,\s]+$/.test(v) ? cleanNumber(v) : NaN);
   const list = (v) => (Array.isArray(v) ? v.map(String) : v ? [String(v)] : []);
+  const kind = String(fm.kind || '').trim().toLowerCase();
   const t = {
     id: String(fm.id || ''), date: String(fm.date || '').slice(0, 10), time: String(fm.time || '00:00'),
-    symbol: String(fm.symbol || ''), direction: fm.direction === 'short' ? 'short' : 'long',
+    symbol: String(fm.symbol || ''), direction: sideOf(fm.direction) < 0 ? 'short' : 'long', // "Short" and "sell" too
     entry: num(fm.entry), exit: num(fm.exit), stop: Number.isFinite(num(fm.stop)) ? num(fm.stop) : null,
     moveBe: Number.isFinite(num(fm.moveBe)) ? num(fm.moveBe) : null, // the price you moved your stop to break-even at, if you did
     target: Number.isFinite(num(fm.target)) ? num(fm.target) : null, // the take-profit price, if given
@@ -535,7 +599,7 @@ function tradeFromFrontmatter(fm) {
     pnlOnly: fm.pnlOnly === true, // typed in as a P&L: no prices
     entries: list(fm.entries), // pyramid entries, "21:21:05 · 7 @ 30912" (see mergePyramid)
     exits: list(fm.exits), // partial exits, "20:56:29 · 1 @ 29529.25" (see mergePartialExits)
-    kind: TRADE_KINDS[fm.kind] ? fm.kind : '', // '' for a trade you took; 'missed' or 'backtest' count nowhere (see isCounted)
+    kind: TRADE_KINDS[kind] ? kind : '', // '' for a trade you took; 'missed' or 'backtest' count nowhere (see isCounted)
     grade: TRADE_GRADES.includes(String(fm.grade)) ? String(fm.grade) : '',
     followedPlan: fm.followedPlan === true || fm.followedPlan === false ? fm.followedPlan : null,
     feelings: list(fm.feelings),
@@ -546,6 +610,9 @@ function tradeFromFrontmatter(fm) {
     mae: Number.isFinite(num(fm.mae)) ? Math.abs(num(fm.mae)) : null, mfe: Number.isFinite(num(fm.mfe)) ? Math.abs(num(fm.mfe)) : null, // points, always positive
     exitReason: typeof fm.exitReason === 'string' ? fm.exitReason : '',
   };
+  // the clock its date and time are on, when that is not this computer's (`clock` on a trade stays the import's time with seconds)
+  const zone = fm.clock ? knownZone(fm.clock) : '';
+  if (zone) t.clockZone = zone;
   return [t.entry, t.exit, t.qty, t.pointValue].every(Number.isFinite) && t.symbol && t.date ? t : null;
 }
 

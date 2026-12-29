@@ -1,10 +1,9 @@
 // ---------- Vision: sheets and numbers ----------
 // Sheets grow out of their pill, a pick flies into the pill, and changing numbers roll like an odometer.
-// Vision/Liquid with full motion only; everything else keeps today's behaviour. Wraps openSheet (09) and lqRollUp (22b).
+// With full motion only. Wraps openSheet (09) and lqRollUp (22b).
 const labMoney = () => document.body.classList.contains('tvj-hide-money'); // the money is blurred then: no roll
 let labFlyAt = -1e9; // when the last pick took off, so the pill's new text waits for it to land
 const labFlyWait = () => (performance.now() - labFlyAt < 700 ? 300 : 0);
-const labEsc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
 /** For each character of `to`: where it comes from (the character in the same place counted from the right, or '')
  *  and whether it rolls up (the number grows) or down. Characters that do not change have from === to. */
@@ -132,7 +131,7 @@ function labSheetIn(anchor) {
 const labOpenSheet = openSheet;
 openSheet = function labbed(anchor, fill, opts = {}) {
   const close = labOpenSheet(anchor, fill, opts);
-  if (labMotion()) { try { labSheetIn(anchor); } catch (e) { /* the sheet is already open: only the motion is lost */ } }
+  if (labMotion()) { try { labSheetIn(anchor); } catch { /* the sheet is already open: only the motion is lost */ } }
   return close;
 };
 

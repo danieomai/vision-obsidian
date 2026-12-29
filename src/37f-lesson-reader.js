@@ -1,14 +1,24 @@
-// ---------- Liquid's Study Room: a lesson opens in a reading panel that slides in over the right, not in a side pane ----------
+// ---------- Study: a lesson opens in a reading panel that slides in over the right, not in a side pane ----------
 // Same slide-in panel as a trade in the Journal. The note is shown rendered (no editor chrome); "Edit note" opens it in the
 // side pane as before. The same lesson clicked again, the cross, or Esc closes it. Drawings and other files open as before.
 
-/** A note's text without its frontmatter. */
-function lessonBody(text) {
-  return String(text || '').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim();
+/** A note's text to read: no frontmatter, no Excalidraw drawing data at its end, and no first heading that only repeats `title`. */
+function lessonBody(text, title) {
+  const plain = (s) => String(s || '').normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  let body = String(text || '').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
+  if (/^---\r?\n[\s\S]*?excalidraw-plugin:/.test(String(text || ''))) {
+    const cut = body.search(/^(?:%%[ \t]*\r?\n)?#{1,2} (?:Excalidraw Data|Text Elements|Drawing)[ \t]*\r?$/m);
+    if (cut >= 0) body = body.slice(0, cut);
+    body = body.replace(/^==⚠.*EXCALIDRAW VIEW.*$/m, '');
+  }
+  body = body.trim();
+  const first = /^# (.+?)\s*(?:\r?\n|$)/.exec(body);
+  if (title && first && [title, String(title).replace(/^\d+\.\s*/, '')].some((t) => plain(t) === plain(first[1]))) body = body.slice(first[0].length).trim();
+  return body;
 }
 
 LessonsView.prototype.openLesson = async function openLesson(file) {
-  if (!isLiquid() || !file || file.extension !== 'md' || /\.excalidraw$/i.test(file.basename)) { await this.plugin.openInSide(file); return; }
+  if (!file || file.extension !== 'md' || /\.excalidraw$/i.test(file.basename)) { await this.plugin.openInSide(file); return; }
   if (this.lessonPath === file.path) { this.closeLesson(); return; }
   const root = this.contentEl;
   let anchor = root.querySelector(':scope > .tvj-lq-drawer-anchor.is-reader');
@@ -32,7 +42,7 @@ LessonsView.prototype.openLesson = async function openLesson(file) {
   if (!drawer) drawer = anchor.createDiv({ cls: 'tvj-lq-drawer tvj-lq-reader', attr: { role: 'dialog', 'aria-label': tx('Lesson'), tabindex: '-1' } });
   drawer.empty();
 
-  const text = lessonBody(await this.app.vault.cachedRead(file));
+  const text = lessonBody(await this.app.vault.cachedRead(file), this.nameOf(file));
   const words = (text.match(/\S+/g) || []).length;
   const bar = drawer.createDiv({ cls: 'tvj-lq-drawer-bar' });
   const close = bar.createEl('button', { cls: 'tvj-lq-icon-btn', attr: { 'aria-label': tx('Close') } });
@@ -51,7 +61,7 @@ LessonsView.prototype.openLesson = async function openLesson(file) {
   const folder = file.parent && file.parent.path !== this.root() ? `${file.parent.name} · ` : '';
   head.createDiv({ cls: 'tvj-lq-reader-meta', text: `${folder}${LANG === 'vi' ? `${words} chữ` : `${words} words`} · ${Math.max(1, Math.round(words / 200))} min` });
   const page = body.createDiv({ cls: 'tvj-lq-reader-page markdown-rendered' });
-  try { await MarkdownRenderer.render(this.app, text || tx('This note is empty.'), page, file.path, this); } catch (e) { page.setText(text); }
+  try { await MarkdownRenderer.render(this.app, text || tx('This note is empty.'), page, file.path, this); } catch { page.setText(text); }
   // a link to another lesson opens in the same panel
   page.addEventListener('click', (e) => {
     const a = e.target && e.target.closest ? e.target.closest('a.internal-link') : null;

@@ -223,7 +223,7 @@ function gifDither(rgba, mask, w, h, palette, tIndex, x0 = 0, y0 = 0) {
 // while the file stays about 10 MB (small enough to post, Discord's free upload limit). Measured on a video
 // background: the frame rate hardly changes the size (50 → 20 fps saves a fifth), the picture size does, a little
 // slower than its pixel count (about height^1.8). So the frame rate stays at 50 and the height is chosen per card.
-const GIF_SECONDS = 8, GIF_FPS = 50, GIF_W = 1920, GIF_H = 1080;
+const GIF_SECONDS = 8, GIF_FPS = 50;
 const CLIP_LENGTHS = [3, 5, 8, 10, 15];
 // a video is not held to a GIF's 10 MB, so it can run longer
 const VIDEO_LENGTHS = [3, 5, 8, 10, 15, 20, 30];
@@ -294,7 +294,7 @@ async function renderCardGif(source, onProgress, seconds = GIF_SECONDS) {
       gif.addFrame(ctx.getImageData(0, 0, w, h).data, Math.round(100 / GIF_FPS));
       sizes.push(gif.size - before);
       if (report) report(i + 1, count);
-      await new Promise((r) => setTimeout(r, 0)); // the app stays responsive between frames
+      await new Promise((r) => window.setTimeout(r, 0)); // the app stays responsive between frames
     }
     return { gif, sizes };
   };
@@ -323,64 +323,6 @@ async function renderCardGif(source, onProgress, seconds = GIF_SECONDS) {
   }
 }
 
-/** Records `seconds` of a canvas that is being redrawn every frame (a video background) at `fps`, at full size,
- *  then encodes it as a GIF. Frames are grabbed as bitmaps in real time and encoded afterwards, a frame at a time
- *  with a pause between, so the app stays responsive; `onProgress(done, total)` reports the encoding. */
-async function captureCanvasGif(canvas, seconds = 3, fps = 15, onProgress) {
-  const total = Math.max(1, Math.round(seconds * fps));
-  const shots = [];
-  const start = performance.now();
-  for (let i = 0; i < total; i++) {
-    const wait = start + (i * 1000) / fps - performance.now();
-    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    shots.push(await createImageBitmap(canvas));
-  }
-  const off = document.createElement('canvas');
-  off.width = canvas.width; off.height = canvas.height;
-  const octx = off.getContext('2d', { willReadFrequently: true });
-  const gif = new GifEncoder(canvas.width, canvas.height);
-  for (let i = 0; i < shots.length; i++) {
-    octx.clearRect(0, 0, off.width, off.height);
-    octx.drawImage(shots[i], 0, 0);
-    shots[i].close();
-    gif.addFrame(octx.getImageData(0, 0, off.width, off.height).data, Math.round(100 / fps));
-    if (onProgress) onProgress(i + 1, total);
-    await new Promise((r) => setTimeout(r, 0));
-  }
-  return new Blob(gif.finish(), { type: 'image/gif' });
-}
-
-/** What speaks to a video player in a frame: `say('mute')`, `say('seekTo', 0)`… Each player has its own wording. */
-function playerSay(frame, tiktok) {
-  return (func, value) => frame.contentWindow && frame.contentWindow.postMessage(tiktok
-    ? { type: func, value, 'x-tiktok-player': true }
-    : JSON.stringify({ event: 'command', func, args: value === undefined ? [] : [value, true] }), '*');
-}
-
-/** A card laid over a video playing in a frame, as something a clip can be taken of: the card is photographed
- *  on screen. The player tells how long its video is in the messages it sends while it plays. */
-function streamSource(stage, frame, say, tiktok) {
-  let length = 0;
-  const hear = (e) => {
-    if (e.source !== frame.contentWindow || !e.data) return;
-    if (tiktok) {
-      const v = e.data.value;
-      if (e.data['x-tiktok-player'] && e.data.type === 'onCurrentTime' && v && v.duration > 0) length = v.duration;
-      return;
-    }
-    try {
-      const told = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
-      if (told && told.info && told.info.duration > 0) length = told.info.duration;
-    } catch (err) { /* not one of the player's messages */ }
-  };
-  window.addEventListener('message', hear);
-  // YouTube's player only reports once it is told someone listens
-  const listen = () => { if (!tiktok && frame.contentWindow) frame.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 'tvj', channel: 'widget' }), '*'); };
-  frame.addEventListener('load', () => window.setTimeout(listen, 600));
-  const tidy = window.setInterval(() => { if (!stage.isConnected) { window.removeEventListener('message', hear); window.clearInterval(tidy); } else if (!length) listen(); }, 2000);
-  return { frame: () => captureElement(stage), length: () => length, restart: () => { say('seekTo', 0); say(tiktok ? 'play' : 'playVideo'); }, alive: () => stage.isConnected, video: true };
-}
-
 /** A card that draws a video file's frames itself: the canvas is the picture. (It already has Save video.)
  *  `paint(sheet, t)` (optional) draws the card over the video's current frame, `t` seconds into a GIF: with it the
  *  GIF is drawn frame by frame, the video moved to each moment in turn and played on afterwards. */
@@ -389,7 +331,7 @@ function videoSource(canvas, video, paint, range) {
   const start = range && Number.isFinite(range.start) ? Math.max(0, Math.min(dur, range.start)) : 0;
   const end = range && Number.isFinite(range.end) && range.end > start + 0.2 ? Math.min(dur, range.end) : dur;
   const len = end > start ? end - start : dur;
-  const source = { canvas, frame: async () => canvas, length: () => len, restart: () => { video.currentTime = start; video.play().catch(() => {}); }, alive: () => canvas.isConnected, video: false };
+  const source = { canvas, frame: async () => canvas, length: () => len };
   if (paint) {
     let playing = false;
     source.begin = () => { playing = !video.paused; video.pause(); };
@@ -397,101 +339,6 @@ function videoSource(canvas, video, paint, range) {
     source.end = () => { if (playing && canvas.isConnected) video.play().catch(() => {}); };
   }
   return source;
-}
-
-/** Records `seconds` of pictures taken with `grab()` (a card photographed on screen) at up to `fps`, each shown
- *  for as long as it really was, then encodes them as a GIF like captureCanvasGif. Null when nothing was taken. */
-async function captureFramesGif(grab, seconds = 3, fps = 15, onProgress, maxW = 0, maxH = 0) {
-  const total = Math.max(1, Math.round(seconds * fps));
-  const shots = [];
-  const start = performance.now();
-  let held = 0;
-  for (let i = 0; i < total; i++) {
-    const wait = start + (i * 1000) / fps - performance.now();
-    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    else if (performance.now() - start > seconds * 1000) break; // pictures come slower than asked: stop on time
-    const picture = await grab();
-    if (!picture) break;
-    shots.push({ at: performance.now(), bitmap: await createImageBitmap(picture) });
-    held += picture.width * picture.height * 4;
-    if (held > 900e6) break; // keep what is held in memory under about 900 MB
-  }
-  if (!shots.length) return null;
-  // the size it is saved at: the pictures' own; or, with maxW × maxH given, as large as fits that and keeps the
-  // file about GIF_TARGET (a trial of the first pictures at 540p says how big it would be)
-  const sw = shots[0].bitmap.width, sh = shots[0].bitmap.height;
-  let fit = maxW && maxH ? Math.min(maxW / sw, maxH / sh) : 1;
-  if (maxW && maxH) {
-    const tw = Math.round((sw * 540) / sh / 2) * 2;
-    const tc = document.createElement('canvas');
-    tc.width = tw; tc.height = 540;
-    const tctx = tc.getContext('2d', { willReadFrequently: true });
-    let first = 0;
-    const changes = [];
-    const run = Math.min(5, shots.length);
-    for (const start of [...new Set([0, 1, 2, 3].map((k) => Math.round((k * (shots.length - run)) / 3)))]) {
-      const trial = new GifEncoder(tw, 540);
-      for (const shot of shots.slice(start, start + run)) {
-        tctx.drawImage(shot.bitmap, 0, 0, tw, 540);
-        const before = trial.size;
-        trial.addFrame(tctx.getImageData(0, 0, tw, 540).data, 2);
-        if (!first) first = trial.size - before; else if (before > 0 && trial.chunks.length > 1) changes.push(trial.size - before);
-        await new Promise((r) => setTimeout(r, 0));
-      }
-    }
-    fit = Math.min(fit, gifSizeFor(gifEstimate(first, changes, shots.length)).h / sh);
-  }
-  const W = Math.round(sw * fit), H = Math.round(sh * fit);
-  const off = document.createElement('canvas');
-  off.width = W; off.height = H;
-  const octx = off.getContext('2d', { willReadFrequently: true });
-  const gif = new GifEncoder(W, H);
-  for (let i = 0; i < shots.length; i++) {
-    octx.clearRect(0, 0, W, H);
-    octx.drawImage(shots[i].bitmap, 0, 0, W, H);
-    shots[i].bitmap.close();
-    const shown = i + 1 < shots.length ? shots[i + 1].at - shots[i].at : 1000 / fps;
-    gif.addFrame(octx.getImageData(0, 0, W, H).data, Math.max(2, Math.round(shown / 10)));
-    if (onProgress) onProgress(i + 1, shots.length);
-    await new Promise((r) => setTimeout(r, 0));
-  }
-  return new Blob(gif.finish(), { type: 'image/gif' });
-}
-
-/** "Export GIF" under a moving card: clipSeconds() at 50 frames a second, as large as keeps it about 10 MB (up to
- *  1080p, see GIF_TARGET), every frame with its own
- *  colours (see GifEncoder). `source.render`: the card is drawn frame by frame (see renderCardGif); otherwise
- *  `source.canvas` is read, or `source.frame()` photographs the card on screen (a YouTube or TikTok background,
- *  as many pictures a second as the screen gives, up to 50). The numbers count up again first when "Number
- *  animation" is on (`ctl.replay`) for the cards that are recorded rather than drawn. */
-function addGifButton(plugin, actions, title, source, ctl) {
-  const button = actions.createEl('button', { text: 'Export GIF' });
-  let busy = false;
-  button.addEventListener('click', async () => {
-    if (busy) return;
-    busy = true;
-    button.disabled = true;
-    if (ctl && !source.render && plugin.settings.cardAnimate !== false) ctl.replay();
-    const notice = new Notice(tx(source.render ? 'Encoding the GIF…' : 'Recording the GIF…'), 0);
-    const progress = (done, total) => notice.setMessage(`${tx('Encoding the GIF…')} ${done}/${total}`);
-    try {
-      const seconds = clipSeconds(plugin.settings);
-      const blob = source.render ? await renderCardGif(source, progress, seconds)
-        : source.canvas ? await captureCanvasGif(source.canvas, seconds, 15, progress)
-        : await captureFramesGif(source.frame, seconds, GIF_FPS, progress, GIF_W, GIF_H);
-      if (!blob) throw new Error('no pictures of the card');
-      const name = typeof title === 'function' ? title() : title;
-      const saved = await plugin.saveClip(blob, name, 'gif');
-      if (saved) notify(`Saved: ${saved}`);
-    } catch (error) {
-      console.error('TrueVision Journal: GIF export failed', error);
-      notify('Could not make a GIF of this card.');
-    } finally {
-      notice.hide();
-      busy = false;
-      if (button.isConnected) button.disabled = false;
-    }
-  });
 }
 
 /** "Export video" under a card whose numbers count up but whose background stands still: clipSeconds() of the
@@ -519,90 +366,6 @@ function addCountVideoButton(plugin, actions, title, canvas, ctl) {
   });
 }
 
-/** The Location button: where clips go, a way to open that folder, and a way to pick another one. */
-function addLocationButton(plugin, actions) {
-  const where = actions.createEl('button', { text: 'Location' });
-  where.addEventListener('click', (e) => {
-    const menu = new Menu();
-    menu.addItem((item) => item.setTitle(`${tx('GIFs and videos are saved in:')} ${plugin.gifFolder()}`).setDisabled(true));
-    menu.addItem((item) => item.setTitle(tx('Open that folder')).setIcon('folder-open').onClick(() => plugin.openGifFolder()));
-    menu.addItem((item) => item.setTitle(tx('Choose another folder…')).setIcon('folder-plus').onClick(() => plugin.chooseGifFolder()));
-    if (plugin.settings.gifFolder) menu.addItem((item) => item.setTitle(tx('Back to the vault folder')).setIcon('rotate-ccw').onClick(async () => { plugin.settings.gifFolder = ''; await plugin.saveData(plugin.settings); notify(`${tx('GIFs and videos are saved in:')} ${plugin.gifFolder()}`); }));
-    menu.showAtMouseEvent(e);
-  });
-}
-
-/** Adds Export GIF, Save video and Location to a moving card. Save video takes a video of a minute or less whole,
- *  from its start; a longer one (or one whose length is not known) gives the next 15 seconds. `title` names the
- *  file; `ctl` (optional) restarts the counting numbers for the GIF. */
-function addClipButtons(plugin, actions, title, source, ctl) {
-  let busy = false;
-  // takes pictures of the card for the length of the clip; `each(picture, shownFor)` gets every one
-  const take = async (button, label, each) => {
-    const length = source.length();
-    const whole = length > 0 && length <= 60;
-    const seconds = whole ? length : 15;
-    if (!await source.frame()) { notify('This device cannot photograph the card for a clip.'); return false; }
-    if (whole) { source.restart(); await new Promise((resolve) => window.setTimeout(resolve, 400)); }
-    else notify('The video is longer than a minute (or its length is not known yet): the next 15 seconds are recorded.');
-    const started = Date.now();
-    let before = started, held = null;
-    while (Date.now() - started < seconds * 1000 && source.alive()) {
-      const turn = Date.now();
-      const picture = await source.frame();
-      if (!picture) break;
-      const now = Date.now();
-      if (held) each(held, now - before); // a picture is shown until the next one was taken
-      held = picture;
-      before = now;
-      button.setText(`${tx('Recording…')} ${Math.max(0, Math.ceil(seconds - (now - started) / 1000))}s`);
-      const wait = 110 - (Date.now() - turn); // some nine pictures a second at most
-      if (wait > 0) await new Promise((resolve) => window.setTimeout(resolve, wait));
-    }
-    if (held) each(held, Math.max(60, Date.now() - before), true);
-    if (button.isConnected) button.setText(tx(label));
-    return true;
-  };
-  const guarded = (button, label, run) => button.addEventListener('click', async () => {
-    if (busy) return;
-    busy = true;
-    try { await run(); } catch (e) { notify('The clip could not be recorded. Keep the card in view while it records.'); }
-    busy = false;
-    if (button.isConnected) button.setText(tx(label));
-  });
-
-  addGifButton(plugin, actions, title, source, ctl);
-
-  if (source.video) {
-    const videoButton = actions.createEl('button', { text: 'Save video' });
-    guarded(videoButton, 'Save video', async () => {
-      if (source.fetch && await source.fetch()) return;
-      const first = await source.frame();
-      if (!first || typeof MediaRecorder === 'undefined') { notify('This device cannot record the card as a video.'); return; }
-      const film = document.createElement('canvas');
-      film.width = first.width - (first.width % 2);
-      film.height = first.height - (first.height % 2);
-      const ctx = film.getContext('2d');
-      ctx.drawImage(first, 0, 0, film.width, film.height);
-      const type = ['video/mp4;codecs=avc1.42E01E', 'video/webm;codecs=vp9', 'video/webm'].find((t) => MediaRecorder.isTypeSupported(t));
-      if (!type || !film.captureStream) { notify('This device cannot record the card as a video.'); return; }
-      const chunks = [];
-      const recorder = new MediaRecorder(film.captureStream(15), { mimeType: type, videoBitsPerSecond: 6000000 });
-      recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
-      const stopped = new Promise((resolve) => { recorder.onstop = resolve; });
-      recorder.start();
-      const done = await take(videoButton, 'Save video', (picture) => ctx.drawImage(picture, 0, 0, film.width, film.height));
-      recorder.stop();
-      await stopped;
-      if (!done || !chunks.length) return;
-      const saved = await plugin.saveClip(new Blob(chunks, { type }), title, type.startsWith('video/mp4') ? 'mp4' : 'webm');
-      if (saved) notify(`Saved: ${saved}`);
-    });
-  }
-
-  addLocationButton(plugin, actions);
-}
-
 /** Tilts a card in 3D after the mouse: it leans towards the pointer, a light glare follows it and the shadow
  *  falls the other way; it settles back flat when the mouse leaves. A finger scrolls the page instead, so touch
  *  leaves the card flat, and so does "reduce motion". */
@@ -626,15 +389,15 @@ function addCardTilt(card, max = 10) {
     if (e.pointerType !== 'mouse') return;
     if (!r) r = card.getBoundingClientRect();
     at = { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) };
-    card.style.transition = 'transform .12s ease-out, box-shadow .12s ease-out';
+    card.addClass('is-leaning'); card.removeClass('is-settling');
     if (!frame) frame = window.requestAnimationFrame(apply);
   });
   card.addEventListener('pointerleave', () => {
     at = null;
     r = null;
-    card.style.transition = 'transform .5s cubic-bezier(.2,.8,.2,1), box-shadow .5s cubic-bezier(.2,.8,.2,1)';
-    card.style.transform = '';
-    card.style.boxShadow = '';
+    card.addClass('is-settling'); card.removeClass('is-leaning');
+    card.style.removeProperty('transform');
+    card.style.removeProperty('box-shadow');
   });
 }
 
@@ -659,435 +422,11 @@ function isInstagramShare(link) {
  *  '' when it names none. A login page's ?next=/reel/<id>/ counts, and /reels/ is read as /reel/. */
 function instagramPost(text) {
   let s = String(text || '');
-  try { s = decodeURIComponent(s); } catch (e) { /* kept as it is */ }
+  try { s = decodeURIComponent(s); } catch { /* kept as it is */ }
   const m = s.replace(/\\\//g, '/').match(/instagram\.com\/(?:[\w.]+\/)?(reels?|p|tv)\/([\w-]{5,})/i) || s.match(/^\/(reels?|p|tv)\/([\w-]{5,})/i);
   return m ? `https://www.instagram.com/${m[1].toLowerCase() === 'reels' ? 'reel' : m[1].toLowerCase()}/${m[2]}/` : '';
 }
-/** The address of TikTok's own embed player for that video: playing, looping, with nothing drawn over it. */
-function tiktokEmbed(id) {
-  return `https://www.tiktok.com/player/v1/${id}?autoplay=1&loop=1&controls=0&progress_bar=0&play_button=0&volume_control=0&fullscreen_button=0&timestamp=0&music_info=0&description=0&rel=0&native_context_menu=0&closed_caption=0`;
-}
 
-/** Keeps a YouTube background free of subtitles. The address already asks for none (cc_load_policy=0), but a video
- *  whose owner turned captions on by default shows them anyway, so once the player runs it is told to drop its
- *  captions — again every few seconds, because a looping video can bring them back. */
-function noCaptions(frame) {
-  const send = () => {
-    if (!frame.isConnected || !frame.contentWindow) return;
-    const post = (msg) => frame.contentWindow.postMessage(JSON.stringify(msg), '*');
-    post({ event: 'listening', id: 'tvj-cc', channel: 'widget' });
-    post({ event: 'command', func: 'unloadModule', args: ['captions'] });
-    post({ event: 'command', func: 'unloadModule', args: ['cc'] });
-    post({ event: 'command', func: 'setOption', args: ['captions', 'track', {}] });
-  };
-  frame.addEventListener('load', () => [700, 1800, 4000].forEach((ms) => window.setTimeout(send, ms)));
-  const again = window.setInterval(() => { if (!frame.isConnected) window.clearInterval(again); else send(); }, 6000);
-}
-
-/** A stored streamed background ('<YouTube id>' or 'tiktok:<id>') as a silent, looping frame added to `parent`. */
-function streamFrame(parent, stored) {
-  const tiktok = String(stored).startsWith('tiktok:');
-  const id = tiktok ? String(stored).slice(7) : stored;
-  const src = tiktok ? tiktokEmbed(id) : youtubeEmbed({ video: id }, `autoplay=1&mute=1&loop=1&playlist=${id}&controls=0&playsinline=1&rel=0&enablejsapi=1&cc_load_policy=0&iv_load_policy=3`);
-  const frame = parent.createEl('iframe', { attr: { src, allow: 'autoplay; encrypted-media', referrerpolicy: 'strict-origin-when-cross-origin', tabindex: '-1', 'aria-hidden': 'true' } });
-  // each player takes its own kind of message; `say('mute')` / `say('unMute')`
-  const say = playerSay(frame, tiktok);
-  if (tiktok) frame.addEventListener('load', () => setTimeout(() => say('mute'), 800)); // starts silent, like the others
-  else noCaptions(frame);
-  return { frame, say, tiktok };
-}
-
-/** `look` (optional): { progress: five 0→1 values for the counting numbers (hero, then the four stats),
- *  tone: 'normal' | 'bright' | 'dark' — how bright your own background measured (see cardBackgroundTone),
- *  upColor: the colour picked under "Text colour" for the hero number on the "Your picture" design, win or loss }. */
-/** A QR code (version 3, error correction M) that opens https://www.truevisiontrading.com: 29 rows of modules,
- *  1 = dark. Made once for that address (and read back with a phone's camera reader); the Copy desk card prints it. */
-const SITE_QR = [
-  '11111110010010011001101111111',
-  '10000010000000000000001000001',
-  '10111010111000101011101011101',
-  '10111010101100001101001011101',
-  '10111010100011110001101011101',
-  '10000010101011111110101000001',
-  '11111110101010101010101111111',
-  '00000000110111010011100000000',
-  '10111110001100110101001111100',
-  '00001101001110011011101110001',
-  '00100010111000000010100000000',
-  '00010000110110101000010101010',
-  '11101110111000000101000001100',
-  '01101100010011110011101010001',
-  '01001011000011111000110101100',
-  '01000000110111011011011110010',
-  '10111111101000100100100101100',
-  '10001101100010001111101110101',
-  '10100110110110011010100100100',
-  '10110000011000101000000110010',
-  '10011110000100000101111110111',
-  '00000000101011101110100011111',
-  '11111110010001111101101011100',
-  '10000010111111000011100010000',
-  '10111010110100110100111110110',
-  '10111010101000001010100101111',
-  '10111010110010010101011111110',
-  '10000010010111101001100101010',
-  '11111110110001000111000111100',
-];
-
-/** Each account's balance (start + every trade − payouts), for the Copy desk card; the plugin sets it. */
-let cardBalances = () => ({});
-
-/** The trades' P&L per account, best first: [{ account, net }]. */
-function accountTotals(trades) {
-  const by = new Map();
-  for (const t of trades) by.set(accountName(t), (by.get(accountName(t)) || 0) + netPnl(t));
-  return [...by].map(([account, net]) => ({ account, net })).sort((a, b) => b.net - a.net);
-}
-
-/** The Copy desk design: laid out like a copy-trading screenshot. Total accounts, a hidden total balance and the
- *  total profit on the left; every account's balance and P&L on the right (a loss in red, without a minus, as the
- *  screenshots show it; a balance not known, as ****); the holder at the bottom and a made-up QR-style square
- *  (drawn, not a real code). `prog` counts the numbers up. */
-function drawCopyDesk(ctx, W, H, trades, holder, prog, skin, balances = cardBalances(), show = COPY_SHOW) {
-  const rows = accountTotals(trades), net = sum(rows.map((r) => r.net));
-  const known = rows.filter((r) => Number.isFinite(balances[r.account]));
-  const totalBalance = known.length ? sum(known.map((r) => balances[r.account])) : null;
-  const k = Math.max(0, Math.min(1, prog[0] === undefined ? 1 : prog[0]));
-  const MONO = "'TJ Geist Mono', ui-monospace, monospace";
-  const box = (x, y, w, h, r, fill, line) => {
-    ctx.beginPath(); ctx.roundRect(x, y, w, h, r);
-    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
-    if (line) { ctx.strokeStyle = line; ctx.lineWidth = 1.2; ctx.stroke(); }
-  };
-  const cash = (n) => `$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  const whole = (n) => `${n < 0 ? '−' : ''}$${Math.abs(Math.round(n)).toLocaleString('en-US')}`;
-  // the blue background, a soft light from the top right, and a field of faint dots
-  const bg = ctx.createLinearGradient(0, 0, W, H);
-  bg.addColorStop(0, '#0B1E5B'); bg.addColorStop(0.55, '#1E4FD8'); bg.addColorStop(1, '#2A62E8');
-  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
-  const light = ctx.createRadialGradient(W * 0.8, H * 0.15, 20, W * 0.8, H * 0.15, W * 0.7);
-  light.addColorStop(0, 'rgba(120,170,255,0.35)'); light.addColorStop(1, 'rgba(120,170,255,0)');
-  ctx.fillStyle = light; ctx.fillRect(0, 0, W, H);
-  const rnd = mulberry32(7);
-  ctx.fillStyle = 'rgba(255,255,255,0.05)';
-  for (let i = 0; i < 70; i++) { ctx.beginPath(); ctx.arc(rnd() * W, rnd() * H, 2 + rnd() * 9, 0, Math.PI * 2); ctx.fill(); }
-  // top left: the True Vision logo — a white eye with a four-pointed star in its dark iris — and "Truesyncer"
-  // drawn on the logo's own 900 × 900 grid: the eye's two edges are arcs meeting in points at x 135 and 765, the
-  // iris a circle (r 170) cut out of it so the card shows through, the star's top and bottom points
-  // reach the eye's lids (170 up and down) and its side points 122 out
-  ctx.save();
-  const lk = 100 / 630, ox = 36, oy = 62; // 100 px wide; left point at (ox, oy)
-  ctx.translate(ox - 135 * lk, oy - 450 * lk); ctx.scale(lk, lk);
-  const er = 376.8, lean = Math.atan2(206.8, 315);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.beginPath();
-  ctx.arc(450, 656.8, er, -Math.PI + lean, -lean);
-  ctx.arc(450, 243.2, er, lean, Math.PI - lean);
-  ctx.closePath();
-  ctx.moveTo(620, 450); ctx.arc(450, 450, 170, 0, Math.PI * 2, true);
-  ctx.fill('evenodd');
-  ctx.beginPath(); // the star: its sides curve in close to the middle
-  const starH = 170, starW = 122, sw2 = 22;
-  ctx.moveTo(450, 450 - starH);
-  ctx.quadraticCurveTo(450 + sw2, 450 - sw2, 450 + starW, 450); ctx.quadraticCurveTo(450 + sw2, 450 + sw2, 450, 450 + starH);
-  ctx.quadraticCurveTo(450 - sw2, 450 + sw2, 450 - starW, 450); ctx.quadraticCurveTo(450 - sw2, 450 - sw2, 450, 450 - starH);
-  ctx.fill();
-  ctx.restore();
-  // beside it, the joke's name: True Vision's eye, the copy desk's name
-  ctx.fillStyle = '#FFFFFF'; ctx.font = `700 42px ${SANS}`; ctx.textBaseline = 'middle';
-  ctx.fillText('Truesyncer', 152, 64);
-  // top right: the most traded symbol and when the last trade was
-  const sorted = [...trades].sort(byTime), last = sorted[sorted.length - 1];
-  const count = new Map(); for (const t of trades) count.set(t.symbol, (count.get(t.symbol) || 0) + 1);
-  const symbol = [...count].sort((a, b) => b[1] - a[1])[0];
-  ctx.textAlign = 'right';
-  if (symbol) {
-    ctx.fillStyle = '#FFFFFF'; ctx.font = `700 19px ${SANS}`; ctx.fillText(symbol[0], W - 40, 44);
-    const sw = ctx.measureText(symbol[0]).width;
-    // a small round flag before the symbol, kept inside its circle
-    const fx = W - 58 - sw;
-    ctx.save(); ctx.beginPath(); ctx.arc(fx, 44, 10, 0, Math.PI * 2); ctx.clip();
-    ctx.fillStyle = '#E8EEFF'; ctx.fillRect(fx - 10, 34, 20, 20);
-    ctx.fillStyle = '#D33'; for (const y of [35, 39, 43, 47, 51]) ctx.fillRect(fx - 10, y, 20, 2);
-    ctx.fillStyle = '#2B4FB8'; ctx.fillRect(fx - 10, 34, 10, 9);
-    ctx.restore(); ctx.fillStyle = '#FFFFFF';
-  }
-  if (last) {
-    const d = new Date(`${last.date}T${last.time || '00:00'}:00`);
-    const when = `${d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })} at ${d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}`;
-    ctx.font = `400 16px ${SANS}`; ctx.fillStyle = 'rgba(220,230,255,0.85)'; ctx.fillText(when, W - 40, 74);
-  }
-  ctx.textAlign = 'left';
-  // the left column: three glass tiles
-  const glass = 'rgba(255,255,255,0.10)', edge = 'rgba(255,255,255,0.22)';
-  const L = 34, LW = 548;
-  box(L, 128, LW, 120, 12, glass, edge);
-  ctx.fillStyle = 'rgba(235,242,255,0.9)'; ctx.font = `400 16px ${SANS}`; ctx.fillText('Total Accounts', L + 26, 162);
-  ctx.fillStyle = '#FFFFFF'; ctx.font = `700 40px ${SANS}`; ctx.fillText(String(Math.round(rows.length * k)), L + 26, 210);
-  box(L, 264, LW, 120, 12, glass, edge);
-  ctx.fillStyle = 'rgba(235,242,255,0.9)'; ctx.font = `400 16px ${SANS}`; ctx.fillText('Total Balance', L + 26, 298);
-  ctx.fillStyle = '#FFFFFF'; ctx.font = `700 34px ${SANS}`; ctx.fillText(totalBalance === null || !show.balances ? '****' : whole(totalBalance), L + 26, 344);
-  box(L, 400, LW, 190, 12, glass, edge);
-  ctx.fillStyle = 'rgba(235,242,255,0.9)'; ctx.font = `400 16px ${SANS}`; ctx.fillText('Total Profit', L + 26, 434);
-  ctx.fillStyle = net >= 0 ? '#22E07A' : '#FF6464';
-  let size = 78; ctx.font = `800 ${size}px ${SANS}`;
-  const big = cash(net * k);
-  while (size > 40 && ctx.measureText(big).width > LW - 52) { size -= 4; ctx.font = `800 ${size}px ${SANS}`; }
-  ctx.fillText(big, L + 24, 520);
-  // the right column: every account, balances hidden
-  const R = 618, RW = W - R - 34;
-  box(R, 128, RW, 462, 12, 'rgba(255,255,255,0.09)', edge);
-  ctx.fillStyle = '#FFFFFF'; ctx.font = `700 21px ${SANS}`; ctx.fillText('All Copy Traded Accounts', R + 18, 164);
-  ctx.fillStyle = 'rgba(255,255,255,0.18)'; ctx.fillRect(R, 192, RW, 1);
-  ctx.fillStyle = 'rgba(225,235,255,0.85)'; ctx.font = `600 13px ${SANS}`;
-  ctx.fillText('ACCOUNT', R + 18, 218);
-  ctx.textAlign = 'right'; ctx.fillText('BALANCE', R + RW - 150, 218); ctx.fillText('DAY P&L', R + RW - 18, 218); ctx.textAlign = 'left';
-  ctx.fillStyle = 'rgba(255,255,255,0.18)'; ctx.fillRect(R, 238, RW, 1);
-  // seven rows, the last ones fading out under the list's edge, as a scrolled list does
-  const shown = rows.slice(0, 7), fade = [1, 1, 1, 1, 1, 0.55, 0.2];
-  shown.forEach((r, i) => {
-    const y = 268 + i * 44;
-    ctx.globalAlpha = rows.length > 5 ? fade[i] : 1;
-    if (i) { ctx.fillStyle = 'rgba(255,255,255,0.09)'; ctx.fillRect(R, y - 22, RW, 1); }
-    ctx.fillStyle = '#FFFFFF'; ctx.font = `600 15px ${MONO}`;
-    const shownName = show.names ? (r.account.length > 22 ? `${r.account.slice(0, 21)}…` : r.account) : '****';
-    ctx.fillText(shownName, R + 18, y + 2);
-    const b = balances[r.account];
-    ctx.textAlign = 'right'; ctx.fillText(Number.isFinite(b) && show.balances ? whole(b) : '****', R + RW - 150, y + 2);
-    ctx.fillStyle = r.net >= 0 ? '#22E07A' : '#FF6464'; ctx.font = `600 17px ${MONO}`; ctx.fillText(cash(r.net * k), R + RW - 18, y + 2);
-    ctx.textAlign = 'left';
-    ctx.globalAlpha = 1;
-  });
-  if (!rows.length) { ctx.fillStyle = 'rgba(225,235,255,0.8)'; ctx.font = `400 16px ${SANS}`; ctx.fillText('No trades in this period', R + 18, 280); }
-  ctx.fillStyle = 'rgba(255,255,255,0.18)'; ctx.fillRect(R, 548, RW, 1);
-  ctx.fillStyle = 'rgba(40,85,220,0.55)'; ctx.fillRect(R + 1, 549, RW - 2, 40);
-  ctx.fillStyle = 'rgba(225,235,255,0.85)'; ctx.font = `400 16px ${SANS}`; ctx.textAlign = 'center';
-  ctx.fillText(rows.length > shown.length ? `+${rows.length - shown.length} more accounts` : `${rows.length} account${rows.length === 1 ? '' : 's'}`, R + RW / 2, 570);
-  ctx.textAlign = 'left';
-  // bottom left: the holder; bottom right: a made-up QR-style square
-  const name = String(holder || 'Trader');
-  box(L, 610, 50, 50, 12, 'rgba(255,255,255,0.10)', 'rgba(255,255,255,0.45)');
-  ctx.fillStyle = '#FFFFFF'; ctx.font = `700 20px ${SANS}`; ctx.textAlign = 'center'; ctx.fillText(name.charAt(0).toLowerCase(), L + 25, 636);
-  ctx.textAlign = 'left'; ctx.font = `700 24px ${SANS}`; ctx.fillText(name.toLowerCase().replace(/\s+/g, '').slice(0, 24), L + 66, 636);
-  // bottom right: a real QR code that opens the site (on white, with the quiet margin a reader needs)
-  const cell = 2, q = SITE_QR.length * cell, pad = 2 * cell, qx = W - 34 - q - pad, qy = H - 16 - q - pad;
-  box(qx - pad, qy - pad, q + 2 * pad, q + 2 * pad, 4, '#FFFFFF');
-  ctx.fillStyle = '#000000';
-  SITE_QR.forEach((row, r) => { for (let c = 0; c < row.length; c++) if (row[c] === '1') ctx.fillRect(qx + c * cell, qy + r * cell, cell, cell); });
-
-  ctx.textBaseline = 'alphabetic';
-}
-
-const FLEX_CARD_BASE_FILL_TEXT = new WeakMap();
-function drawFlexCard(canvas, trades, title, period, mode, skinKey, holder, picture, facts, cardName, look) {
-  if (canvas.style && canvas.style.removeProperty) canvas.style.removeProperty('filter'); // clear the whole-canvas mask used by older builds
-  const skin = CARD_SKINS.find((k) => k.key === skinKey) || CARD_SKINS[0];
-  const ctx = canvas.getContext('2d');
-  // Hide monetary figures in-place so privacy never blanks the whole Flex card. Intercepting the canvas text
-  // also covers the studio and Copy Desk layouts, which each draw their own arrangement.
-  const maskMoney = !!(look || {}).maskMoney;
-  let baseFillText = FLEX_CARD_BASE_FILL_TEXT.get(ctx);
-  if (!baseFillText) { baseFillText = ctx.fillText.bind(ctx); FLEX_CARD_BASE_FILL_TEXT.set(ctx, baseFillText); }
-  ctx.fillText = maskMoney
-    ? (text, ...args) => baseFillText(/(?:[+\-−]?\s*[$€£¥]\s*\d|\d\s*[$€£¥]|[+\-−]?\d+(?:\.\d+)?\s?R\b)/.test(String(text)) ? '••••••' : text, ...args)
-    : baseFillText;
-  if (skin.layout === 'copydesk') { ctx.clearRect(0, 0, CARD_W, CARD_H); drawCopyDesk(ctx, CARD_W, CARD_H, trades, holder, (look || {}).progress || [1], skin); return; }
-  if (skin.layout === 'ticket' && trades.length === 1) {
-    // the win and loss colours of the journal's look (a Neo finish has its own), unless they would not read on the paper
-    const L = recapLook();
-    const reads = (c) => { const [r, g, b] = (String(c).match(/[\d.]+/g) || [0, 0, 0]).map(Number); const y = 0.299 * r + 0.587 * g + 0.114 * b; return skin.tone === 'dark' ? y > 70 : y < 175; };
-    drawTicketOn(ctx, trades[0], { tone: skin.tone, mode, holder, up: reads(L.up) ? L.up : '', down: reads(L.down) ? L.down : '' });
-    return;
-  }
-  if (skin.studio && drawStudioCard(ctx, skin, trades, title, period, mode, picture, (look || {}).progress)) return;
-  const W = CARD_W, H = CARD_H;
-  const spaced = (v) => { ctx.letterSpacing = v; };
-  const stats = computeStats(trades);
-  const rs = trades.map(rMultiple).filter((r) => r !== null);
-  const value = mode === 'money' ? stats.net : sum(rs);
-  const up = value >= 0;
-  const lk = look || {};
-  const prog = lk.progress || [1, 1, 1, 1, 1];
-  // your own background decides the text colours: a bright one takes dark text under a light veil
-  const bright = !!(skin.custom && picture && lk.tone === 'bright');
-  const ink = bright ? '#14161A' : skin.ink;
-  const label = bright ? '#3A4553' : skin.label;
-  let accent = up ? skin.up : skin.down;
-  if (skin.custom && bright) accent = up ? '#0B6B43' : '#A31D1D';
-  else if (skin.custom && up && picture && lk.tone === 'dark') accent = '#FFFFFF';
-  else if (skin.custom && lk.upColor) accent = lk.upColor; // the colour you picked, for a win and a loss alike
-
-  // SEE_THROUGH: no background at all, only the veil and the text, for a card laid over a playing YouTube video
-  const through = skin.custom && picture === SEE_THROUGH;
-  ctx.clearRect(0, 0, W, H);
-  if (!through) {
-    const bg = ctx.createLinearGradient(0, 0, W, H);
-    bg.addColorStop(0, skin.bg[0]);
-    bg.addColorStop(1, skin.bg[1]);
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, W, H);
-  }
-  if (skin.custom && picture) {
-    // the picture fills the card (cropped from its centre, never stretched), under a dark veil that is heavier
-    // on the left and at the bottom, where the numbers sit
-    if (!through) {
-      // a picture, or the current frame of a video
-      const sw = picture.videoWidth || picture.width, sh = picture.videoHeight || picture.height;
-      const scale = Math.max(W / sw, H / sh);
-      const pw = sw * scale, ph = sh * scale;
-      ctx.drawImage(picture, (W - pw) / 2, (H - ph) / 2, pw, ph);
-    }
-    const veil = ctx.createLinearGradient(0, 0, W, 0);
-    veil.addColorStop(0, bright ? 'rgba(255,255,255,0.55)' : 'rgba(0,0,0,0.72)');
-    veil.addColorStop(1, bright ? 'rgba(255,255,255,0.15)' : 'rgba(0,0,0,0.38)');
-    ctx.fillStyle = veil;
-    ctx.fillRect(0, 0, W, H);
-    if (!bright) {
-      const floor = ctx.createLinearGradient(0, H * 0.55, 0, H);
-      floor.addColorStop(0, 'rgba(0,0,0,0)');
-      floor.addColorStop(1, 'rgba(0,0,0,0.55)');
-      ctx.fillStyle = floor;
-      ctx.fillRect(0, 0, W, H);
-    }
-  } else {
-    const glow = ctx.createRadialGradient(W - 140, 60, 0, W - 140, 60, 620);
-    glow.addColorStop(0, alpha(skin.glow, 0.38));
-    glow.addColorStop(1, alpha(skin.glow, 0));
-    ctx.fillStyle = glow;
-    ctx.fillRect(0, 0, W, H);
-  }
-  const tint = ctx.createRadialGradient(120, H + 40, 0, 120, H + 40, 520);
-  tint.addColorStop(0, alpha(accent, skin.report ? 0 : 0.16));
-  tint.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = tint;
-  ctx.fillRect(0, 0, W, H);
-  // a band of light across the card, the way a metal card catches it
-  const sheen = ctx.createLinearGradient(W * 0.2, 0, W * 0.75, H);
-  sheen.addColorStop(0, alpha('#ffffff', 0));
-  sheen.addColorStop(0.5, alpha('#ffffff', skin.sheen));
-  sheen.addColorStop(1, alpha('#ffffff', 0));
-  ctx.fillStyle = sheen;
-  ctx.fillRect(0, 0, W, H);
-  // engraving, in the manner of a banknote or a classic charge card: wave-line ground, a laurel medallion as a
-  // watermark, and a Greek-key band along the top and bottom edges. A card with your own picture stays plain.
-  if (!skin.custom && !skin.report) drawEngraving(ctx, W, H, ink, skin.key);
-  strokeCardFrame(ctx, W, H, ink, 0.28, skin);
-  if (skin.custom) {
-    ctx.setLineDash([2, 5]);
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = alpha(ink, 0.22);
-    ctx.beginPath();
-    ctx.roundRect(33.5, 33.5, W - 67, H - 67, 17);
-    ctx.stroke();
-    ctx.setLineDash([]);
-  }
-  // chip (it can be left off the card: flex card dialog, "Show on the card")
-  const cx = W - 64 - 76, cy = 112, cw = 76, ch = 54;
-  if (CARD_CHIP) {
-  const chip = ctx.createLinearGradient(cx, cy, cx + cw, cy + ch);
-  chip.addColorStop(0, '#f1dfa3');
-  chip.addColorStop(0.5, '#c9a548');
-  chip.addColorStop(1, '#f3e3ad');
-  ctx.fillStyle = chip;
-  ctx.beginPath();
-  ctx.roundRect(cx, cy, cw, ch, 9);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(70,50,10,0.55)';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  for (const y of [cy + 18, cy + 36]) { ctx.moveTo(cx, y); ctx.lineTo(cx + 24, y); ctx.moveTo(cx + cw - 24, y); ctx.lineTo(cx + cw, y); }
-  ctx.roundRect(cx + 24, cy + 9, cw - 48, ch - 18, 6);
-  ctx.stroke();
-  }
-
-  // brand: the journal's wordmark, its accent word in the caption colour (another brand: condensed capitals)
-  ctx.textBaseline = 'alphabetic';
-  ctx.textAlign = 'left';
-  drawWordmark(ctx, 64, 96, 36, ink, label, `400 40px ${DISPLAY}`);
-  ctx.textAlign = 'right';
-  spaced('0px');
-  ctx.font = `500 20px ${SANS}`;
-  ctx.fillStyle = alpha(ink, 0.62);
-  ctx.fillText(period, W - 64, 92);
-
-  ctx.textAlign = 'left';
-  spaced('3px');
-  ctx.font = `700 17px ${SANS}`;
-  ctx.fillStyle = label;
-  ctx.fillText(tx(mode === 'money' ? 'NET P&L' : 'TOTAL R'), 64, 196);
-  const heroText = (v) => (mode === 'money'
-    ? `${up ? '+' : ''}${money(Math.round(v))}`
-    : rs.length ? `${up ? '+' : '−'}${Math.abs(v).toFixed(1)}R` : '—');
-  const text = heroText(value);
-  spaced('-3px');
-  // sized on the final figure, so the number keeps its size while it counts up to it
-  let size = 168;
-  do {
-    ctx.font = `800 ${size}px ${SANS}`;
-    size -= 8;
-  } while (ctx.measureText(text).width > 580 && size > 72);
-  ctx.fillStyle = accent;
-  ctx.fillText(prog[0] >= 1 ? text : heroText(value * prog[0]), 58, 356);
-  spaced('-0.3px');
-  ctx.font = `600 30px ${SANS}`;
-  ctx.fillStyle = ink;
-  const named = tx(title); // "All accounts" in the card's language (an account's own name stays as it is)
-  const side = /^(.+ · )(long|short)$/i.exec(named);
-  if (side) {
-    // a trade: the symbol in the card's face, the direction as its accent word in heavier Inter Tight
-    ctx.fillText(side[1].toUpperCase(), 64, 424);
-    const after = 64 + ctx.measureText(side[1].toUpperCase()).width;
-    ctx.font = `700 40px 'TJ Inter Tight', 'TJ Inter', sans-serif`;
-    ctx.fillText(tx(side[2].toLowerCase()), after + 2, 424);
-  } else if (title === 'All accounts') {
-    // "All accounts" with its accent word, as in the account picker
-    const [first, ...rest] = named.split(' ');
-    ctx.fillText(first, 64, 424);
-    const after = 64 + ctx.measureText(`${first} `).width;
-    ctx.font = `700 40px 'TJ Inter Tight', 'TJ Inter', sans-serif`;
-    ctx.fillText(rest.join(' '), after, 424);
-  } else ctx.fillText(named.length > 30 ? `${named.slice(0, 29)}…` : named, 64, 424);
-
-  ctx.strokeStyle = alpha(ink, 0.16);
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(64, 478.5);
-  ctx.lineTo(W - 64, 478.5);
-  ctx.stroke();
-  // the four figures along the bottom: the period's statistics, or (`facts`) the facts of a single trade
-  const cells = facts || [
-    ['WIN RATE', `${(stats.winRate * prog[1]).toFixed(1)}%`],
-    ['PROFIT FACTOR', stats.profitFactor === null ? '—' : (stats.profitFactor * prog[2]).toFixed(2)],
-    ['TRADES', String(Math.round(stats.trades * prog[3]))],
-    ['AVG RR', stats.rr === null ? '—' : (stats.rr * prog[4]).toFixed(2)],
-  ];
-  cells.forEach(([label, v], i) => {
-    const x = 64 + i * ((W - 128) / 4);
-    spaced('2.4px');
-    ctx.font = `700 14px ${SANS}`;
-    ctx.fillStyle = alpha(ink, 0.55);
-    ctx.fillText(tx(label), x, 526);
-    spaced('-0.4px');
-    let size = 44;
-    ctx.font = `700 ${size}px ${SANS}`;
-    const room = (W - 128) / 4 - 20;
-    while (size > 24 && ctx.measureText(v).width > room) { size -= 2; ctx.font = `700 ${size}px ${SANS}`; }
-    ctx.fillStyle = ink;
-    ctx.fillText(v, x, 582);
-  });
-  // the cardholder line: name, member since, and which card this is
-  const first = trades.map((t) => t.date).sort()[0];
-  spaced('2.6px');
-  ctx.font = `600 17px ${SANS}`;
-  ctx.fillStyle = alpha(ink, 0.7);
-  // a single trade's card also names the account it was taken on, after the holder
-  const account = facts && facts.account ? String(facts.account).toUpperCase() : '';
-  ctx.fillText(`${String(holder || 'Trader').toUpperCase().slice(0, 28)}${account ? `  ·  ${account.slice(0, 26)}` : ''}`, 64, 620);
-  ctx.textAlign = 'right';
-  ctx.fillText(`${tx('MEMBER SINCE')} ${(first || isoDay(new Date())).slice(0, 4)}  ·  ${tx(String(cardName || skin.name)).toUpperCase()}`, W - 64, 620);
-  ctx.textAlign = 'left';
-  spaced('0px');
-}
 
 // Review questions: each answer can lead to a different next question.
 const LOSS_REVIEW = [
@@ -1110,8 +449,9 @@ const WIN_REVIEW = [
 const stepsFor = (pnl) => (pnl >= 0 ? WIN_REVIEW : LOSS_REVIEW);
 
 /** Replaces (or appends) the "## Review" section of a note body. */
-function withReviewSection(content, answers) {
-  const section = ['## Review', ...answers.map((a) => `- **${a.question}** ${a.answer}`)].join('\n');
+function withReviewSection(note, answers) { return keepLineEnds(note, (content) => reviewInto(content, answers)); }
+function reviewInto(content, answers) {
+  const section = ['## Review', ...answers.map((a) => noteText(`- **${a.question}** ${a.answer}`))].join('\n');
   const stripped = content.replace(/\n## Review\n[\s\S]*?(?=\n## |$)/, '').replace(/\s+$/, '');
   return `${stripped}\n\n${section}\n`;
 }

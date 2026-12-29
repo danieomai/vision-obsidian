@@ -1,4 +1,74 @@
 {
+  "cards": {
+    "classic": {
+      "fx": 0.468,
+      "fy": 0.535,
+      "zoom": 1.3
+    },
+    "bronze": {
+      "fx": 0.43,
+      "fy": 0.5,
+      "zoom": 1.25
+    },
+    "silver": {
+      "fx": 0.5,
+      "fy": 0.5,
+      "zoom": 1
+    },
+    "gold": {
+      "fx": 0.42,
+      "fy": 0.27,
+      "zoom": 1.5
+    },
+    "platinum": {
+      "fx": 0.5,
+      "fy": 0.45,
+      "zoom": 1
+    },
+    "emerald": {
+      "fx": 0.5,
+      "fy": 0.565,
+      "zoom": 1.55
+    },
+    "sapphire": {
+      "fx": 0.5,
+      "fy": 0.53,
+      "zoom": 1.55
+    },
+    "black": {
+      "fx": 0.5,
+      "fy": 0.27,
+      "zoom": 1.6
+    },
+    "grandmaster": {
+      "fx": 0.55,
+      "fy": 0.3,
+      "zoom": 1.5
+    },
+    "challenger": {
+      "fx": 0.5,
+      "fy": 0.47,
+      "zoom": 1.15
+    },
+    "gym-arm": {
+      "fx": 0.55,
+      "fy": 0.42,
+      "zoom": 1,
+      "lines": true
+    },
+    "gym-sword": {
+      "fx": 0.5,
+      "fy": 0.4,
+      "zoom": 1,
+      "lines": true
+    },
+    "gym-calm": {
+      "fx": 0.5,
+      "fy": 0.72,
+      "zoom": 1.9,
+      "lines": true
+    }
+  },
   "firms": {
     "MyFundedFutures": "myfundedfutures",
     "Lucid Trading": "lucid",

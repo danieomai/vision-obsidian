@@ -1,7 +1,8 @@
 // ---------- Vision Wrapped: a full-pane story of the month (overlay). Uses only the helpers in 38v. ----------
 // Cards are stacked; each opens over the last as a growing circle; a bar of segments on top auto-advances (4.2s a card, paused on hold, Space,
 // or while the Share popup is open); each card enters with rising parts, a headline mask,
-// scrambling number and an SVG curve; the story is black and white, the nine picture cards (38x) bring their own colours.
+// scrambling number and an SVG curve; the nine picture cards (38x) bring their own colours, and the plain cards show the
+// same picture as their share card (38y).
 const WRAPPED_EASE = 'cubic-bezier(.26,1,.48,1)';
 const WRAPPED_MS = 4200;
 let wrappedLive = null;
@@ -24,7 +25,7 @@ class WrappedShareModal extends ThemedModal {
     this.onDone = opts.onDone || null;
   }
   onOpen() {
-    this.modalEl.addClass('tvj-vc-modal', 'tvj-wrapped-share-modal');
+    this.modalEl.addClass('tvj-vc-modal', 'tvj-wrapped-share-modal', 'tvj-flex-modal');
     this.render();
   }
   render() {
@@ -34,7 +35,7 @@ class WrappedShareModal extends ThemedModal {
     const plugin = this.plugin;
     const forcedHide = !!(plugin && plugin.settings && plugin.settings.hideMoney);
     const buildStory = () => (this.maskMoney && this.allTrades.length && this.monthKey
-      ? wrappedStory(this.allTrades, this.monthKey, () => '••••', { useR: true, today: this.today })
+      ? wrappedStory(this.allTrades, this.monthKey, () => '••••', { useR: true, today: this.today, achievements: wrappedAchievements(plugin) })
       : this.story);
 
     const shell = contentEl.createDiv({ cls: 'tvj-vc-shell' });
@@ -119,11 +120,14 @@ class WrappedShareModal extends ThemedModal {
       draw();
     });
 
-    // a picture card has its own layout and colours: only Shuffle applies
+    // the four layouts are the recap's; a picture card has its own colours too. Shuffle applies to every card
     artRows = () => {
-      const art = !!(this.story.cards[this.index] && this.story.cards[this.index].kind === 'art');
-      if (swLay) swLay.style.display = art ? 'none' : '';
-      colRow.style.display = art ? 'none' : '';
+      const card = this.story.cards[this.index];
+      const art = !!(card && card.kind === 'art');
+      if (swLay) swLay.classList.toggle('tvj-off', !!card && card.kind !== 'end');
+      const label = layRow.querySelector('.tvj-tf-label');
+      if (label) label.textContent = !card || card.kind === 'end' ? tx('Layout') : tx('Look');
+      colRow.classList.toggle('tvj-off', art);
     };
 
     // 5. Money mask toggle (unless global Hide P&L already hides it)
@@ -178,6 +182,7 @@ class WrappedShareModal extends ThemedModal {
 
 /** One entry point for opening Vision Wrapped from anywhere (Home, More drawer, Command Palette, Journal Share). */
 function openVisionWrapped(plugin, opts = {}) {
+  if (wrappedLive) return true; // already on screen: asking twice is not "no trades"
   const trades = opts.trades || (plugin && typeof plugin.getTrades === 'function' ? plugin.getTrades().map((x) => x.trade) : []);
   const zone = plugin && plugin.settings ? plugin.settings.importZoneTo : '';
   const month = opts.month || wrappedLatestMonth(trades, wrappedToday(zone));
@@ -194,7 +199,7 @@ function wrappedOpen(allTrades, monthKey, opener, monthListTrades) {
   const plugin = labPlugin();
   const hidden = !!(plugin && plugin.settings.hideMoney);
   const today = wrappedToday(plugin && plugin.settings ? plugin.settings.importZoneTo : '');
-  const story = wrappedStory(allTrades, monthKey, hidden ? () => '••••' : money, { useR: hidden, today });
+  const story = wrappedStory(allTrades, monthKey, hidden ? () => '••••' : money, { useR: hidden, today, achievements: wrappedAchievements(plugin) });
   const { cards } = story;
   if (!cards.length) return false;
   const seed = wrappedSeed(plugin);
@@ -202,7 +207,7 @@ function wrappedOpen(allTrades, monthKey, opener, monthListTrades) {
   const months = wrappedMonths(monthListTrades || allTrades);
   const mIdx = months.indexOf(monthKey);
   const last = cards.length - 1;
-  const reduced = () => motionLevel() === 'reduced';
+  const reduced = () => motionLevel() === 'still' || !!(plugin && plugin.settings.motionStyle === 'off');
   const back = opener || document.activeElement;
   const root = document.body.createDiv({ cls: 'tvj-wrapped', attr: { role: 'dialog', 'aria-modal': 'true', 'aria-label': `${WRAPPED_NAME}, ${cards[0].value}`, tabindex: '-1' } });
   wrappedLive = root;
@@ -211,7 +216,9 @@ function wrappedOpen(allTrades, monthKey, opener, monthListTrades) {
   const fills = cards.map(() => bar.createDiv({ cls: 'tvj-wrapped-seg' }).createDiv({ cls: 'tvj-wrapped-fill' }));
   const top = root.createDiv({ cls: 'tvj-wrapped-top' });
   const topLeft = top.createDiv({ cls: 'tvj-wrapped-top-left' });
-  topLeft.createSpan({ cls: 'tvj-wrapped-brand', text: WRAPPED_NAME });
+  const brand = topLeft.createSpan({ cls: 'tvj-wrapped-brand' });
+  brandMark(brand);
+  brand.createSpan({ cls: 'tvj-wrapped-brand-word', text: WRAPPED_NAME.replace('Vision', '') });
   if (months.length > 1 && mIdx >= 0) {
     const nav = topLeft.createDiv({ cls: 'tvj-wrapped-monthnav' });
     const prevM = nav.createEl('button', { cls: 'tvj-wrapped-icon', text: '‹', attr: { type: 'button', 'aria-label': wrSay('Previous month', 'Tháng trước') } });
@@ -240,7 +247,7 @@ function wrappedOpen(allTrades, monthKey, opener, monthListTrades) {
   setIcon(pauseBtn, 'pause');
   const shareTopBtn = topRight.createEl('button', { cls: 'tvj-wrapped-share-pill', attr: { type: 'button', 'aria-label': wrSay('Choose screen to share', 'Chọn thẻ để chia sẻ') } });
   setIcon(shareTopBtn.createSpan({ cls: 'tvj-wrapped-share-ic' }), 'share-2');
-  shareTopBtn.createSpan({ text: wrSay('Share', 'Chia sẻ') });
+  shareTopBtn.createSpan({ cls: 'tvj-wrapped-share-word', text: wrSay('Share', 'Chia sẻ') });
   shareTopBtn.addEventListener('click', () => openShareDialog(cur));
   const closeBtn = topRight.createEl('button', { cls: 'tvj-wrapped-close', text: '×', attr: { type: 'button', 'aria-label': wrSay('Close', 'Đóng') } });
 
@@ -255,20 +262,30 @@ function wrappedOpen(allTrades, monthKey, opener, monthListTrades) {
       const art = field.createEl('canvas', { cls: 'tvj-wrapped-art', attr: { role: 'img', 'aria-label': `${c.headline} ${c.value} ${c.sub}` } });
       return { el, field, art, c };
     }
+    const scene = !!WR_SCENES[c.kind], intro = c.kind === 'intro';
     const rings = svgEl(field, 'svg', { viewBox: '0 0 1000 1000', class: 'tvj-wrapped-rings', 'aria-hidden': 'true' });
     for (const [cx, cy, r] of [[860, 180, 220], [860, 180, 360], [860, 180, 520]]) svgEl(rings, 'circle', { cx, cy, r, class: 'tvj-wrapped-ring' });
-    if (c.ghost) field.createDiv({ cls: 'tvj-wrapped-ghost', text: c.ghost, attr: { 'aria-hidden': 'true' } });
+    if (c.ghost && !scene) field.createDiv({ cls: 'tvj-wrapped-ghost', text: c.ghost, attr: { 'aria-hidden': 'true' } });
     const body = el.createDiv({ cls: 'tvj-wrapped-body' });
-    body.createDiv({ cls: 'tvj-wrapped-kicker', text: `( ${String(i + 1).padStart(2, '0')} · ${c.kicker} )` });
-    const num = body.createDiv({ cls: `tvj-wrapped-num${c.money ? ' tvj-lq-money' : ''}`, attr: { style: `--w-chars: ${Math.max(4, String(c.value).length)}` } });
+    body.createDiv({ cls: 'tvj-wrapped-kicker', text: `${String(i + 1).padStart(2, '0')} · ${intro ? WRAPPED_NAME : c.kicker}` });
+    // the opening says the month in its picture, so there the number is only read aloud
+    const num = body.createDiv({ cls: intro ? 'tvj-wrapped-sr' : `tvj-wrapped-num${c.money ? ' tvj-lq-money' : ''}`, attr: { style: `--w-chars: ${Math.max(4, String(c.value).length)}` } });
     num.createSpan({ cls: 'tvj-wrapped-sr', text: c.value });
     const vis = num.createSpan({ text: c.value, attr: { 'aria-hidden': 'true' } });
     const mask = body.createDiv({ cls: 'tvj-wrapped-mask' });
     const head = mask.createEl('h2', { cls: 'tvj-wrapped-head', text: c.headline });
-    const sub = body.createDiv({ cls: 'tvj-wrapped-sub', text: c.sub });
+    const sub = body.createDiv({ cls: 'tvj-wrapped-sub', text: c.kind === 'achievement' ? '' : c.sub }); // the seals say it
+
+    let pic = null;
+    if (scene) {
+      pic = body.createDiv({ cls: 'tvj-wrapped-pic' });
+      pic.createEl('canvas', { attr: { role: 'img', 'aria-label': wrNote(c) || (intro ? c.value : c.sub) } });
+      const note = wrNote(c);
+      if (note) body.createDiv({ cls: 'tvj-wrapped-key', text: note });
+    }
 
     let path = null;
-    if (c.trades.length > 1 && ['end', 'intro'].includes(c.kind)) {
+    if (c.trades.length > 1 && c.kind === 'end') {
       const p = wrappedPath(c.trades);
       const svg = svgEl(body.createDiv({ cls: 'tvj-wrapped-plot' }), 'svg', { viewBox: '0 0 1000 240', role: 'img', 'aria-label': wrSay('Cumulative P&L', 'Lãi lỗ lũy kế') });
       svgEl(svg, 'line', { x1: 0, x2: 1000, y1: p.zero, y2: p.zero, class: 'tvj-wrapped-zero' });
@@ -280,7 +297,7 @@ function wrappedOpen(allTrades, monthKey, opener, monthListTrades) {
     }
 
     if (c.bento && c.bento.length) {
-      const grid = body.createDiv({ cls: 'tvj-wrapped-bento' });
+      const grid = body.createDiv({ cls: `tvj-wrapped-bento is-${c.bento.length}` });
       for (const [lbl, val, isMoney] of c.bento) {
         const cell = grid.createDiv({ cls: 'tvj-wrapped-tile' });
         cell.createDiv({ cls: 'tvj-wrapped-tile-lbl', text: lbl });
@@ -294,7 +311,7 @@ function wrappedOpen(allTrades, monthKey, opener, monthListTrades) {
       row.createEl('button', { cls: 'tvj-wrapped-btn', text: wrSay('Watch again', 'Xem lại'), attr: { type: 'button' } }).addEventListener('click', () => { elapsed = 0; go(0); });
       row.createEl('button', { cls: 'tvj-wrapped-btn', text: wrSay('Close', 'Đóng'), attr: { type: 'button' } }).addEventListener('click', () => close());
     }
-    return { el, field, num, vis, head, sub, path, c };
+    return { el, field, num, vis, head, sub, path, pic, c };
   });
 
   // Left/right desktop navigation arrows so stepping slides feels instant & explicit
@@ -314,17 +331,41 @@ function wrappedOpen(allTrades, monthKey, opener, monthListTrades) {
   pauseBtn.addEventListener('click', togglePause);
 
   const paint = () => { // the last card's segment shows full: the story has ended there
+    document.body.style.setProperty('--tvj-island-ink', cards[cur].fg); // the mark behind an iPhone's island, seen in screenshots, takes the page's ink
     root.style.setProperty('--w-fg', cards[cur].fg); root.style.setProperty('--w-bg', cards[cur].bg); root.style.setProperty('--w-glow', cards[cur].glow || 'rgba(90,212,154,0.22)');
     fills.forEach((f, i) => { f.style.transform = `scaleX(${i < cur || ((reduced() || cur === last) && i === cur) ? 1 : i === cur ? Math.min(1, elapsed / WRAPPED_MS) : 0})`; });
     prevArrow.disabled = cur <= 0;
     nextArrow.disabled = cur >= last;
   };
 
-  // a picture card is drawn when it (or the one before it) is first shown: at twice 540x960 or so it is sharp enough
+  // a picture card is drawn when it (or the one before it) is first shown, in the window's own shape, so no picture ends in mid-air
+  const artSize = () => {
+    const r = track.getBoundingClientRect(), k = r.width / Math.max(1, r.height);
+    const w = k > 0.8 ? Math.round(1350 * Math.min(2.4, k)) : 1080, h = k > 0.8 ? 1350 : Math.round(1080 / Math.max(0.4, k));
+    const px = r.height ? h / r.height : 1, head = top.getBoundingClientRect().bottom - r.top;
+    const sign = r.width <= 600 ? r.bottom - brand.getBoundingClientRect().top : 40; // a phone's mark signs the foot of the page
+    return { w, h, inset: [(head + 28) * px, (sign + 16) * px], signed: r.width <= 600 ? (sign + 8) * px : 0 };
+  };
+  // a plain card's picture, the share card's own, drawn at the size the page leaves it
+  const paintPic = (p) => {
+    const canvas = p.pic.querySelector('canvas');
+    const w = p.pic.offsetWidth, h = p.pic.offsetHeight;
+    if (!w || !h) { p.drawn = false; return; }
+    const k = Math.min(3, window.devicePixelRatio || 1);
+    canvas.width = Math.round(w * k); canvas.height = Math.round(h * k);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const ty = WRAPPED_TYPES[wrappedLook(seed, monthKey).type];
+    const own = brandThemeOf(null) !== 'liquidMidnight';
+    ctx.vcFloor = 11 * k;
+    const kit = wrKit(ctx, { fg: p.c.fg, bg: p.c.bg, accent: p.c.accent, face: own ? wrappedFace().face : ty.face(), head: ty.head, upper: ty.upper, u: 3.6 * k, floor: 11 * k });
+    WR_SCENES[p.c.kind](kit, { x: 0, y: k, w: canvas.width, h: canvas.height - 2 * k }, p.c);
+  };
   const paintArt = (p) => {
-    if (!p || !p.art || p.drawn) return;
+    if (!p || !(p.art || p.pic) || p.drawn) return;
     p.drawn = true;
-    drawWrappedArt(p.art, p.c, story.meta, { seed, chrome: false });
+    if (p.pic) { paintPic(p); return; }
+    drawWrappedArt(p.art, p.c, story.meta, { seed, chrome: false, ...artSize() });
   };
 
   // ----- one card entering: it opens as a circle from the side it came from while the last one sinks back; then its parts rise -----
@@ -344,10 +385,12 @@ function wrappedOpen(allTrades, monthKey, opener, monthListTrades) {
     [...p.el.querySelectorAll('.tvj-wrapped-kicker, .tvj-wrapped-num')].forEach((el, k) => rise(el, 200 + k * 80));
     p.head.animate({ transform: ['translateY(105%)', 'none'] }, { duration: 620, delay: 320, easing: WRAPPED_EASE, fill: 'backwards' });
     rise(p.sub, 420);
+    rise(p.pic, 470);
+    rise(p.el.querySelector('.tvj-wrapped-key'), 500);
     [...p.el.querySelectorAll('.tvj-wrapped-tile, .tvj-wrapped-actions')].forEach((el, k) => rise(el, 520 + k * 70));
     if (p.path) {
       let len = 0;
-      try { len = p.path.getTotalLength(); } catch (e) { len = 0; }
+      try { len = p.path.getTotalLength(); } catch { len = 0; }
       if (len > 0) { p.path.style.strokeDasharray = `${len} ${len}`; p.path.animate({ strokeDashoffset: [len, 0] }, { duration: 850, delay: 180, easing: WRAPPED_EASE, fill: 'backwards' }); }
     }
     const t0 = performance.now();
@@ -371,7 +414,11 @@ function wrappedOpen(allTrades, monthKey, opener, monthListTrades) {
   }
 
   // ----- the clock: 4.2s a card; never frozen by mouse cursor over empty canvas, only paused by hold/controls/Space/reduced -----
+  // a turned phone or a resized window: once its new size has held for a few ticks, the pictures are drawn again in that shape
+  let size = `${window.innerWidth}x${window.innerHeight}`, held = -1;
   const clock = window.setInterval(() => {
+    const now = `${window.innerWidth}x${window.innerHeight}`;
+    if (now !== size) { size = now; held = 0; } else if (held >= 0 && ++held > 3) { held = -1; for (const p of parts) p.drawn = false; paintArt(parts[cur]); paintArt(parts[cur + 1]); }
     if (reduced() || paused || hoverUi || hold || modalPause || document.hidden || cur === last) return;
     elapsed += 50;
     if (elapsed >= WRAPPED_MS) go(cur + 1); else paint();
@@ -400,6 +447,7 @@ function wrappedOpen(allTrades, monthKey, opener, monthListTrades) {
   // ----- keys, focus -----
   function close() {
     window.clearInterval(clock); scramble++;
+    document.body.style.removeProperty('--tvj-island-ink');
     root.remove();
     wrappedLive = null;
     const to = back && back.isConnected ? back : document.querySelector('.tvj-wrapped-cta button');

@@ -1,4 +1,4 @@
-// ---------- Liquid Journal: a trade opens in a panel that slides in over the right of the list ----------
+// ---------- Journal: a trade opens in a panel that slides in over the right of the list ----------
 // One panel per Journal screen, reused when another card is clicked. The list is not redrawn when it opens or closes
 // (so nothing jumps and the scroll place stays); a redraw from a data change puts the panel back without sliding.
 
@@ -66,19 +66,21 @@ JournalView.prototype.drawDetail = function (root, items, slide) {
   bar.createSpan({ cls: 'tvj-lq-drawer-title', text: `${x.trade.symbol || ''} · ${x.trade.date || ''}` });
   labArrow(lqButton(bar, 'file-text', 'Open note', () => plugin.openInSide(x.file), 'tvj-lq-btn-quiet'));
   const body = drawer.createDiv({ cls: 'tvj-lq-drawer-body' });
-  // Vision's trade sheet: the trade's own screenshot stays put on the left while the rows scroll on the right
-  const shot = isLiquid() && this.firstPicture ? this.firstPicture(x.file) : null;
-  drawer.toggleClass('tvj-vh-sheet', isLiquid());
+  // the trade sheet: the trade's own screenshot stays put on the left while the rows scroll on the right
+  const shot = this.firstPicture ? this.firstPicture(x.file) : null;
+  drawer.addClass('tvj-vh-sheet');
   drawer.toggleClass('has-shot', !!shot);
   if (shot) body.createDiv({ cls: 'tvj-vh-sheet-media' }).createEl('img', { attr: { src: shot, alt: tx('Screenshot'), loading: 'lazy' } });
-  const card = body.createDiv({ cls: isLiquid() ? 'tvj-vh-sheet-rows' : '' });
+  const card = body.createDiv({ cls: 'tvj-vh-sheet-rows' });
   renderLiquidTradeOverview(card, x.trade, {
+    settings: plugin.settings,
     edit: () => new NewTradeModal(app, plugin, x).open(),
     share: () => new TradeCardModal(app, plugin, x).open(),
     day: () => new DayReviewModal(app, plugin, x.trade.date, x.trade.account ? `account:${x.trade.account}` : plugin.todayScope()).open(),
     review: () => new ReviewModal(app, plugin, x).open(),
     removeTag: x.file instanceof TFile ? (field, value) => plugin.removeTradeTag(x.file, field, value) : null,
     togglePlan: x.file instanceof TFile ? (next) => plugin.toggleTradePlan(x.file, next) : null,
+    flow: plugin.tradeFlow(x.trade),
   });
   if (fresh) {
     if (slide) window.requestAnimationFrame(() => window.requestAnimationFrame(() => { drawer.addClass('is-open'); drawer.focus({ preventScroll: true }); })); // focused, so Escape reaches the keydown on root

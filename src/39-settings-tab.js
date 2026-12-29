@@ -8,7 +8,7 @@ class JournalSettingTab extends PluginSettingTab {
     containerEl.empty();
     containerEl.addClass('tvj-settings'); // its dropdowns open as sheets too
     // Obsidian can open Settings in a window of its own, whose <body> has none of the journal's look (the attributes
-    // and colour variables the main window's body carries): copy them over so the tab is drawn in the same look
+    // and colour variables the main window's body carries): copy them over so the tab is drawn the same
     const own = containerEl.ownerDocument && containerEl.ownerDocument.body, main = document.body;
     if (own && main && own !== main) {
       for (const at of [...main.attributes]) if (at.name.startsWith('data-tvj-')) own.setAttribute(at.name, at.value);
@@ -29,9 +29,8 @@ class JournalSettingTab extends PluginSettingTab {
       });
     });
     new Setting(containerEl).setName('Welcome guide').setDesc('Setup and feature tour: navigation, trades, reviews, accounts, cards, training and files.')
-      .addButton((b) => b.setButtonText('Show').onClick(() => (BUILD_LOOK === 'liquid' || isLiquid() ? new VisionSetup(this.plugin) : new WelcomeGuideModal(this.app, this.plugin)).open()))
-      .addButton((b) => { b.setButtonText('Take the tour').setCta().onClick(() => this.plugin.startTour()); if (BUILD_LOOK === 'liquid' || isLiquid()) b.buttonEl.style.display = 'none'; });
-    new Setting(containerEl).setName('Theme and colours').setDesc('The journal\'s theme, win and loss colours, accent, background picture or video, and the Monkeytype themes.')
+      .addButton((b) => b.setButtonText('Show').onClick(() => new VisionSetup(this.plugin).open()));
+    new Setting(containerEl).setName('Theme and colours').setDesc('The journal\'s theme, win and loss colours, accent, and background picture or video.')
       .addButton((b) => b.setButtonText('Open').setCta().onClick(() => this.plugin.openStyle()));
     new Setting(containerEl).setName('Motion')
       .setDesc('Light motion keeps the look and drops what costs the most to draw: the frosted blur, the fades between screens, the cards rising in, the card tilt and the effects that never stop; the music glow is drawn half as often. Reduced motion stops animations, transitions and smooth scrolling throughout the journal. Auto picks light motion on a phone or tablet, and on a computer with 4 cores or fewer, or 4 GB of memory or less.')
@@ -43,22 +42,22 @@ class JournalSettingTab extends PluginSettingTab {
           this.plugin.applyStyle();
         });
       });
-    if (BUILD_LOOK === 'liquid' || isLiquid()) new Setting(containerEl).setName('Full screen with edge reveal')
+    new Setting(containerEl).setName('Full screen with edge reveal')
       .setDesc("Obsidian's ribbon, side panels and top bars hide on Vision screens and slide in when the pointer touches their edge.")
-      .addToggle((t) => t.setValue(this.plugin.settings.edgeHide !== false).onChange(() => this.plugin.toggleEdgeHide()));
-    if (BUILD_LOOK === 'liquid' || isLiquid()) new Setting(containerEl).setName('Mood canvas')
+      .addToggle((t) => t.setValue(this.plugin.settings.edgeHide === true).onChange(() => this.plugin.toggleEdgeHide()));
+    new Setting(containerEl).setName('Mood canvas')
       .setDesc('The colour behind the glass follows your day: cool before the session, warm while it is live, muted after a losing day, green-grey after a good one.')
       .addToggle((t) => t.setValue(this.plugin.settings.visionMood === true).onChange(async (v) => {
         this.plugin.settings.visionMood = v;
         await this.plugin.saveData(this.plugin.settings);
-        visionMood(this.plugin, isLiquid());
+        visionMood(this.plugin, true);
       }));
-    if (BUILD_LOOK === 'liquid' || isLiquid()) new Setting(containerEl).setName('Time-of-day skin')
+    new Setting(containerEl).setName('Time-of-day skin')
       .setDesc('The colour behind the glass follows the New York clock: light and cool before the session, dark and quiet while it is live, warm once it has ended. It wins over the mood canvas.')
       .addToggle((t) => t.setValue(this.plugin.settings.visionClock === true).onChange(async (v) => {
         this.plugin.settings.visionClock = v;
         await this.plugin.saveData(this.plugin.settings);
-        visionClock(this.plugin, isLiquid());
+        visionClock(this.plugin, true);
       }));
     new Setting(containerEl).setName('GIF length')
       .setDesc('How long Export GIF runs on the cards. A longer GIF is made a little smaller so it stays about 10 MB, small enough to post on Discord.')
@@ -106,23 +105,11 @@ class JournalSettingTab extends PluginSettingTab {
         this.plugin.settings.folder = v.trim() || DEFAULT_SETTINGS.folder;
         await this.plugin.saveData(this.plugin.settings);
       }));
-    if (!isLiquid()) {
-    new Setting(containerEl)
-      .setName('Rank pictures')
-      .setDesc(`To use your own picture for a tier, put it in "${this.plugin.settings.folder}/Ranks/" named after the tier: iron, bronze, silver, gold, platinum, emerald, diamond, master, grandmaster, challenger, unranked (.png, .webp, .jpg or .svg). Tiers without a picture use the built-in crest.`);
-    }
-    new Setting(containerEl).setName('Profile name').setDesc(isLiquid() ? 'Shown on your profile and the share cards.' : 'Shown on the lobby and the profile card.').addText((c) => c.setValue(this.plugin.settings.profileName).onChange(async (v) => {
+    new Setting(containerEl).setName('Profile name').setDesc('Shown on your profile and the share cards.').addText((c) => c.setValue(this.plugin.settings.profileName).onChange(async (v) => {
       this.plugin.settings.profileName = v.trim() || 'Trader';
       await this.plugin.saveData(this.plugin.settings);
       this.plugin.refreshViews();
     }));
-    if (!isLiquid()) {
-      new Setting(containerEl).setName('Verified tick').setDesc('Shows a blue tick after your name on the profile card.').addToggle((c) => c.setValue(!!this.plugin.settings.profileVerified).onChange(async (v) => {
-        this.plugin.settings.profileVerified = v;
-        await this.plugin.saveData(this.plugin.settings);
-        this.plugin.refreshViews();
-      }));
-  }
     new Setting(containerEl).setName('Profile tagline').setDesc('Optional line under the name, e.g. "NQ · opening range".').addText((c) => c.setValue(this.plugin.settings.profileTag).onChange(async (v) => {
       this.plugin.settings.profileTag = v.trim();
       await this.plugin.saveData(this.plugin.settings);
@@ -130,7 +117,7 @@ class JournalSettingTab extends PluginSettingTab {
     }));
     new Setting(containerEl)
       .setName('Max trades per day')
-      .setDesc(isLiquid() ? 'Days with more trades than this count as overtrading. 0 turns the rule off.' : 'Days with more trades than this count as overtrading and cost rank points. 0 turns the rule off.')
+      .setDesc('Days with more trades than this count as overtrading. A trade copied to several accounts counts once. 0 turns the rule off.')
       .addText((c) => c.setValue(String(this.plugin.settings.maxTradesPerDay)).onChange(async (v) => {
         const k = Math.round(Number(v));
         this.plugin.settings.maxTradesPerDay = Number.isFinite(k) && k >= 0 ? k : 3;
@@ -147,44 +134,34 @@ class JournalSettingTab extends PluginSettingTab {
       .addButton((b) => b.setButtonText(tx('Customize')).onClick(() => new TradeGateModal(this.app, this.plugin).open()));
     // ready-made tags for the review's tagging step: one per line
     const presets = (key, name, desc) => new Setting(containerEl).setName(name).setDesc(desc).addTextArea((c) => {
+      let shown = presetTags(this.plugin.settings, key).slice();
       c.inputEl.rows = 8;
       c.setValue(presetTags(this.plugin.settings, key).join('\n')).onChange(async (v) => {
         const s = this.plugin.settings;
-        s.tagPresets = { setups: presetTags(s, 'setups'), mistakes: presetTags(s, 'mistakes'), [key]: uniqueTags(v.split('\n')) };
+        const typed = uniqueTags(v.split('\n'));
+        s.tagPresets = { setups: presetTags(s, 'setups'), mistakes: presetTags(s, 'mistakes'), [key]: mergeData(shown, typed, presetTags(s, key).slice()).slice() };
+        shown = typed;
         await this.plugin.saveData(s);
       });
     });
     presets('setups', 'Ready-made setups', 'One per line. Every trade review offers them to tick, before the setups your trades already use.');
     presets('mistakes', 'Ready-made mistakes', 'One per line, offered the same way in the review.');
-    new Setting(containerEl).addButton((b) => b.setButtonText('Reset to the built-in list').onClick(async () => {
+    new Setting(containerEl).setName('Built-in tags').setDesc('Puts the setups and mistakes Vision came with back in both lists above.').addButton((b) => b.setButtonText('Reset to the built-in list').onClick(async () => {
       delete this.plugin.settings.tagPresets;
       await this.plugin.saveData(this.plugin.settings);
       this.display();
     }));
-    if (!isLiquid()) new Setting(containerEl)
-      .setName('Gym sessions per week')
-      .setDesc('Weekly target used for the gym streak.')
-      .addText((c) => c.setValue(String(this.plugin.settings.gymTarget)).onChange(async (v) => {
-        this.plugin.settings.gymTarget = Math.max(1, Math.round(Number(v)) || 3);
-        await this.plugin.saveData(this.plugin.settings);
-        this.plugin.refreshViews();
-      }));
-    if (!isLiquid()) new Setting(containerEl)
-      .setName('Journal days per week')
-      .setDesc('Days with at least one trade logged that a week needs to count for the combo streak.')
-      .addText((c) => c.setValue(String(this.plugin.settings.journalTarget)).onChange(async (v) => {
-        this.plugin.settings.journalTarget = Math.max(1, Math.min(5, Math.round(Number(v)) || 3));
-        await this.plugin.saveData(this.plugin.settings);
-        this.plugin.refreshViews();
-      }));
     new Setting(containerEl)
       .setName('Accounts')
       .setDesc('One account per line. Accounts used on a trade are listed automatically; removing a line here does not change any trade.')
       .addTextArea((c) => {
         c.inputEl.rows = 5;
         c.inputEl.cols = 40;
-        c.setValue((this.plugin.settings.accounts || []).join('\n')).onChange(async (v) => {
-          this.plugin.settings.accounts = [...new Set(v.split('\n').map((a) => a.trim()).filter(Boolean))];
+        let shown = [...(this.plugin.settings.accounts || [])]; // an account another device added since is not in this box: it stays
+        c.setValue(shown.join('\n')).onChange(async (v) => {
+          const typed = [...new Set(v.split('\n').map((a) => a.trim()).filter(Boolean))];
+          this.plugin.settings.accounts = [...mergeData(shown, typed, this.plugin.settings.accounts || [])];
+          shown = typed;
           await this.plugin.saveData(this.plugin.settings);
           this.plugin.refreshViews();
         });
@@ -195,8 +172,10 @@ class JournalSettingTab extends PluginSettingTab {
       .addTextArea((c) => {
         c.inputEl.rows = 5;
         c.inputEl.cols = 40;
-        c.setPlaceholder('Combines: Combine 50K #1, Combine 50K #2').setValue(this.plugin.settings.groups).onChange(async (v) => {
-          this.plugin.settings.groups = v;
+        let shown = this.plugin.settings.groups;
+        c.setPlaceholder('Combines: Combine 50K #1, Combine 50K #2').setValue(shown).onChange(async (v) => {
+          this.plugin.settings.groups = mergeGroups(shown, v, this.plugin.settings.groups);
+          shown = v;
           await this.plugin.saveData(this.plugin.settings);
         });
       });
@@ -207,8 +186,6 @@ class JournalSettingTab extends PluginSettingTab {
         await this.plugin.saveData(this.plugin.settings);
         this.plugin.refreshViews();
       }));
-    if (!isLiquid()) new Setting(containerEl).setName('Customize lobby').setDesc('Put the lobby\'s sections in your own order, and hide the ones you don\'t need: the welcome message, the economic calendar, the music card and the rest.')
-      .addButton((b) => b.setButtonText('Open').onClick(() => new LobbyLayoutModal(this.app, this.plugin).open()));
     new Setting(containerEl).setName('Resume music when the Music pane opens')
       .setDesc('Off: the song from last time waits on the player until you press Play. On: it starts playing as soon as the pane opens.')
       .addToggle((c) => c.setValue(!!this.plugin.settings.musicResume).onChange(async (v) => {
@@ -275,6 +252,28 @@ class JournalSettingTab extends PluginSettingTab {
         }
       }));
     new Setting(containerEl)
+      .setName('Order flow key')
+      .setDesc('Your TrueVision Orderflow API key (tvof_…). It adds an Order flow tab to TrueVision and a Flow tab to your NQ and ES trades. Kept in this vault\'s plugin settings and sent only to trtrade1.xyz. Do not share it.')
+      .addText((c) => {
+        c.inputEl.type = 'password';
+        c.inputEl.autocomplete = 'off';
+        c.setPlaceholder('tvof_…').setValue(this.plugin.settings.ofKey || '').onChange(async (v) => {
+          this.plugin.settings.ofKey = v.trim();
+          await this.plugin.saveData(this.plugin.settings);
+        });
+      })
+      .addButton((b) => b.setButtonText(tx('Test connection')).onClick(async () => {
+        b.setDisabled(true);
+        try {
+          const me = await this.plugin.ofGet('me');
+          notify(`${tx('Connected to TrueVision.')} ${(me.symbols || []).map((x) => x.symbol).join(', ')}`);
+        } catch (e) {
+          notify(e.message);
+        } finally {
+          b.setDisabled(false);
+        }
+      }));
+    new Setting(containerEl)
       .setName('ffmpeg path')
       .setDesc('Used by "Save video" on a card over a video file: the card is rendered over the video at its full size (1080p, 4K) with its sound, instead of being recorded. The command name, or the full path to ffmpeg.exe. Desktop only.')
       .addText((c) => c.setValue(this.plugin.settings.ffmpeg).onChange(async (v) => {
@@ -285,14 +284,14 @@ class JournalSettingTab extends PluginSettingTab {
       .setName('Import from True Journal')
       .setDesc('Bring your trades, accounts and P&L over from a True Journal backup. Settings are not copied.')
       .addButton((b) => b.setButtonText(tx('Import')).setCta().onClick(() => new ImportTrueJournalModal(this.app, this.plugin).open()));
-    if (isLiquid()) new Setting(containerEl).setName('Developer tools').setDesc('Shows the screen diagnostics and phone preview commands in the command palette.').addToggle((c) => c.setValue(!!this.plugin.settings.developerTools).onChange(async (v) => { this.plugin.settings.developerTools = v; await this.plugin.saveData(this.plugin.settings); }));
-    if (isLiquid()) lqGroupSettings(containerEl);
+    new Setting(containerEl).setName('Developer tools').setDesc('Shows the screen diagnostics and phone preview commands in the command palette.').addToggle((c) => c.setValue(!!this.plugin.settings.developerTools).onChange(async (v) => { this.plugin.settings.developerTools = v; await this.plugin.saveData(this.plugin.settings); }));
+    lqGroupSettings(containerEl);
     localize(containerEl);
   }
 }
 
 /** True Journal -> Vision: only the trading record comes over (accounts, their dates and starting balances, payouts and
- *  costs). No settings: look, profile, keys, folder, presets and rules of the day stay Vision's own. An account keeps its
+ *  costs). No settings: theme, profile, keys, folder, presets and rules of the day stay Vision's own. An account keeps its
  *  challenge rules only when they name a challenge in Vision's prop firm list; they are then rebuilt from that list,
  *  so the account follows Vision's rules. Returns `{ next, summary }`; `current` is not changed. */
 function mergeTrueJournalSettings(current, incoming, opts = {}) {
@@ -356,30 +355,34 @@ function trueJournalBackup(files) {
   const depth = (p) => p.split('/').length;
   let settings = null;
   for (const f of list.filter((x) => /(^|\/)(settings|data)\.json$/i.test(x.path)).sort((a, b) => depth(a.path) - depth(b.path))) {
-    try { const d = JSON.parse(text(f)); if (d && typeof d === 'object' && (Array.isArray(d.accounts) || d.accountInfo)) { settings = d; break; } } catch (e) { /* not it */ }
+    try { const d = JSON.parse(text(f)); if (d && typeof d === 'object' && (Array.isArray(d.accounts) || d.accountInfo)) { settings = d; break; } } catch { /* not it */ }
   }
   const trades = [];
   for (const f of list) {
-    if (!/(^|\/)Trades\/[^/]+\.md$/i.test(f.path)) continue;
-    const t = text(f), fm = (t.match(/^---\n([\s\S]*?)\n---/) || [])[1] || '';
-    if (!/^type:\s*"?tv-trade"?\s*$/m.test(fm)) continue;
-    const id = ((fm.match(/^id:\s*"?([^"\n]*)"?\s*$/m) || [])[1] || '').trim();
-    trades.push({ name: f.path.split('/').pop(), text: t, id });
+    // notes in folders under Trades count too; other people's trades (Reviews) and deleted ones (.trash) do not
+    if (!/(^|\/)Trades\/([^/]+\/)*[^/]+\.md$/i.test(f.path) || /(^|\/)(Reviews|\.trash)\//.test(f.path)) continue;
+    const t = text(f), fm = ((t.match(/^\ufeff?---\r?\n([\s\S]*?)\r?\n---/) || [])[1] || '').replace(/\r/g, '');
+    if (!/^type:\s*["']?tv-trade["']?\s*$/m.test(fm)) continue;
+    const id = ((fm.match(/^id:\s*["']?([^"'\n]*)["']?\s*$/m) || [])[1] || '').trim();
+    trades.push({ name: f.path.split('/').pop(), text: t, id, root: f.path.replace(/(^|\/)Trades\/.*$/i, '') });
   }
   const charts = list.filter((f) => /(^|\/)Charts\/[^/]+\.excalidraw(\.md)?$/i.test(f.path)).map((f) => ({ name: f.path.split('/').pop(), bytes: f.bytes, text: f.text }));
   if (!settings && !trades.length) return null;
   return { settings: settings || {}, trades, charts };
 }
 
-/** Which backup trades are new here: a trade whose id or file name is already in Vision's Trades folder is left. */
-function trueJournalNewTrades(trades, haveIds, haveNames) {
-  const ids = new Set(haveIds || []), names = new Set([...(haveNames || [])].map((n) => n.toLowerCase()));
-  const fresh = [];
+/** Which backup trades are new here. A trade is known by its id, or by its file name when that note here has no id (haveNames).
+ *  takenNames: every name in Vision's Trades folder; another trade under one of them gets a number behind its name. */
+function trueJournalNewTrades(trades, haveIds, haveNames, takenNames = haveNames) {
+  const ids = new Set(haveIds || []), names = new Set([...(haveNames || [])].map((n) => n.toLowerCase())), taken = new Set([...(takenNames || [])].map((n) => n.toLowerCase()));
+  const fresh = [], from = new Map();
   for (const t of trades || []) {
     if ((t.id && ids.has(t.id)) || names.has(t.name.toLowerCase())) continue;
-    fresh.push(t);
-    if (t.id) ids.add(t.id);
-    names.add(t.name.toLowerCase());
+    // a folder with two backups in it has every trade twice; two notes with one id inside one journal are two trades there too
+    const key = t.id || t.name.toLowerCase(), root = t.root || '';
+    if (from.has(key) && from.get(key) !== root) continue;
+    from.set(key, root);
+    fresh.push({ ...t, name: freeName(t.name, taken) });
   }
   return fresh;
 }
@@ -421,6 +424,7 @@ class ImportTrueJournalModal extends ThemedModal {
   async onOpen() {
     this.modalEl.addClass('tvj-import-tj-modal');
     await this.detect();
+    await this.plugin.readUnseenNotes();
     this.render();
   }
   async detect() {
@@ -428,6 +432,7 @@ class ImportTrueJournalModal extends ThemedModal {
     const readAll = async (dir, prefix, out) => {
       const listed = await adapter.list(dir);
       for (const p of listed.files || []) if (/\.(md|excalidraw)$/i.test(p)) out.push({ path: `${prefix}${p.slice(dir.length + 1)}`, text: await adapter.read(p) });
+      for (const d of listed.folders || []) await readAll(d, `${prefix}${d.slice(dir.length + 1)}/`, out);
       return out;
     };
     // the old plugin in this vault: its data.json, and the notes in its folder
@@ -441,7 +446,7 @@ class ImportTrueJournalModal extends ThemedModal {
         for (const sub of ['Trades', 'Charts']) if (await adapter.exists(`${folder}/${sub}`)) await readAll(`${folder}/${sub}`, `${sub}/`, files);
         const backup = trueJournalBackup(files);
         if (backup) { this.found = { label: path, backup }; return; }
-      } catch (e) { /* unreadable, try the next */ }
+      } catch { /* unreadable, try the next */ }
     }
     // a backup folder dropped into the vault: a settings.json beside a folder with Trades in it
     for (const f of this.app.vault.getFiles().filter((x) => x.name === 'settings.json')) {
@@ -455,7 +460,7 @@ class ImportTrueJournalModal extends ThemedModal {
         }
         const backup = trueJournalBackup(files);
         if (backup && backup.trades.length) { this.found = { label: dir || '/', backup }; return; }
-      } catch (e) { /* not a backup */ }
+      } catch { /* not a backup */ }
     }
   }
   async take(files, label) {
@@ -463,17 +468,19 @@ class ImportTrueJournalModal extends ThemedModal {
       const backup = trueJournalBackup(await backupFilesOf(files));
       if (!backup) { notify(tx('That is not a True Journal backup.')); return; }
       this.found = { label, backup };
+      await this.plugin.readUnseenNotes();
       this.render();
-    } catch (e) {
+    } catch {
       notify(tx('That is not a True Journal backup.'));
     }
   }
   plan() {
     const { backup } = this.found;
     const folder = normalizePath(`${this.plugin.settings.folder}/Trades`);
-    const here = this.plugin.getTrades();
-    const names = here.filter((x) => x.file && x.file.path.startsWith(`${folder}/`)).map((x) => x.file.name);
-    const fresh = trueJournalNewTrades(backup.trades, here.map((x) => x.trade.id).filter(Boolean), names);
+    // all of your own journal: missed and backtested trades, notes that cannot be read, and also while a review package is on screen
+    const here = [...this.plugin.getTrades('own', true).map((x) => ({ file: x.file, id: x.trade.id })), ...this.plugin.unreadableNotes()];
+    const names = this.app.vault.getMarkdownFiles().filter((f) => f.path.startsWith(`${folder}/`) && !f.path.slice(folder.length + 1).includes('/')).map((f) => f.name);
+    const fresh = trueJournalNewTrades(backup.trades, here.map((x) => x.id).filter(Boolean), here.filter((x) => !x.id && x.file).map((x) => x.file.name), names);
     const { next, summary } = mergeTrueJournalSettings(this.plugin.settings, backup.settings);
     return { fresh, next, summary };
   }
@@ -528,7 +535,8 @@ class ImportTrueJournalModal extends ThemedModal {
     go.disabled = !fresh.length && !summary.accountsAdded && !summary.payoutsAdded && !summary.costsAdded;
     go.addEventListener('click', async () => {
       go.disabled = true;
-      const { fresh: now, next, summary: done } = this.plan();
+      await this.plugin.readUnseenNotes();
+      const { fresh: now, summary: done } = this.plan();
       const vault = this.app.vault, root = this.plugin.settings.folder;
       await this.plugin.ensureFolder(normalizePath(`${root}/Trades`));
       let copied = 0;
@@ -544,8 +552,10 @@ class ImportTrueJournalModal extends ThemedModal {
         if (await vault.adapter.exists(path)) continue;
         if (typeof c.text === 'string') await vault.create(path, c.text); else await vault.createBinary(path, c.bytes);
       }
-      this.plugin.settings = next;
-      await this.plugin.saveData(next);
+      // laid over what stands there now: another device can have saved while the files were copied
+      const { next } = mergeTrueJournalSettings(this.plugin.settings, b.settings);
+      putInPlace(this.plugin.settings, cloneData(next));
+      await this.plugin.saveData(this.plugin.settings);
       this.plugin.refreshViews();
       notify(`${tx('Imported from True Journal')}: ${copied} ${tx('trades')}, ${done.accountsAdded} ${tx('accounts')}.`);
       this.close();
@@ -557,26 +567,28 @@ class ImportTrueJournalModal extends ThemedModal {
 }
 
 /** Vision's Settings: the same settings, set out as a page: a mono kicker and a big light title, then five numbered groups, each a
- *  hairline list. (Classic-only ones, like the gym target and the lobby, are left out of Vision's page; they keep their values.) */
+ *  hairline list. */
 function lqGroupSettings(root) {
   const items = [...root.querySelectorAll(':scope > .setting-item')];
   const nameOf = (el) => ((el.querySelector('.setting-item-name') || {}).textContent || '').trim();
   const GROUPS = [
     ['General', ['Language', 'Welcome guide', 'Profile name', 'Profile tagline']],
-    ['Look and export', ['Theme and colours', 'Motion', 'GIF length', 'Video length']],
-    ['Journal and rules', ['Journal folder', 'Trade overview in trade notes', 'Open screens in', 'Trade Gate', 'Max trades per day', 'Risk circuit breaker', 'Journal days per week']],
+    ['Look and export', ['Theme and colours', 'Motion', 'Full screen with edge reveal', 'Mood canvas', 'Time-of-day skin', 'GIF length', 'Video length']],
+    ['Journal and rules', ['Journal folder', 'Trade overview in trade notes', 'Open screens in', 'Trade Gate', 'Max trades per day', 'Risk circuit breaker', 'Ready-made setups', 'Ready-made mistakes', 'Built-in tags']],
     ['Accounts', ['Accounts', 'Account groups', 'Hide breached accounts in pickers', 'Hide passed evaluations in pickers', 'Share day notes across accounts']],
-    ['Data and tools', ['Import from True Journal', 'Resume music when the Music pane opens', 'Databento API key', 'TrueVision server', 'TrueVision key', 'yt-dlp path', 'Video format', 'ffmpeg path']],
+    ['Data and tools', ['Import from True Journal', 'Resume music when the Music pane opens', 'Databento API key', 'TrueVision server', 'TrueVision key', 'Order flow key', 'yt-dlp path', 'Video format', 'ffmpeg path', 'Developer tools']],
   ];
-  const dropped = new Set(['Gym sessions per week', 'Customize lobby', 'Rank pictures', 'Verified tick']);
+  const dropped = new Set();
+  // these need a computer: a mouse at the window's edge, or a program run on it
+  if (document.body.classList.contains('is-mobile')) for (const nm of ['Full screen with edge reveal', 'yt-dlp path', 'Video format', 'ffmpeg path']) dropped.add(nm);
   const placed = new Set();
   const page = root.createDiv({ cls: 'tvj-set-page' });
   const head = page.createDiv({ cls: 'tvj-set-top' });
-  head.createDiv({ cls: 'tvj-set-kicker', text: 'VISION' });
+  brandMark(head.createDiv({ cls: 'tvj-set-kicker' }));
   head.createDiv({ cls: 'tvj-set-title', text: 'Settings' });
   let n = 0;
   const group = (title, names) => {
-    const mine = names.map((nm) => items.find((el) => !placed.has(el) && nameOf(el) === nm)).filter(Boolean);
+    const mine = names.filter((nm) => !dropped.has(nm)).map((nm) => items.find((el) => !placed.has(el) && nameOf(el) === nm)).filter(Boolean);
     if (!mine.length) return;
     n += 1;
     const box = page.createDiv({ cls: 'tvj-set-group' });
@@ -586,7 +598,7 @@ function lqGroupSettings(root) {
     for (const el of mine) { placed.add(el); box.appendChild(el); }
   };
   for (const [title, names] of GROUPS) group(title, names);
-  // anything not named above (the preset lists, the reset button) goes in a last group, and the Classic-only ones are dropped
+  // anything not named above (the preset lists, the reset button) goes in a last group
   const rest = items.filter((el) => !placed.has(el) && !dropped.has(nameOf(el)));
   if (rest.length) {
     n += 1;
@@ -597,5 +609,11 @@ function lqGroupSettings(root) {
     for (const el of rest) box.appendChild(el);
   }
   for (const el of items) if (dropped.has(nameOf(el))) el.remove();
+  // a list shows whole lines: as many as it has, up to twelve
+  for (const area of page.querySelectorAll('textarea')) {
+    const fit = () => { area.rows = Math.max(3, Math.min(12, area.value.split('\n').length)); };
+    area.addEventListener('input', fit);
+    fit();
+  }
 }
 

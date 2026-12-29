@@ -38,7 +38,7 @@ function challengeTracker(costs, payouts, accountInfo) {
     }
   }
   for (const p of payouts || []) {
-    for (const r of rowsFor(accountFirm(p.account, accountInfo, costs))) {
+    for (const r of rowsFor(String(p.firm || '').trim() || accountFirm(p.account, accountInfo, costs))) {
       r.received += payoutReceived(p);
       r.payoutCount++;
       if (p.account) r.accounts.add(p.account);
@@ -51,8 +51,8 @@ function challengeTracker(costs, payouts, accountInfo) {
 
 /** ROI as text: "+12.5%", "−100%", or "—" when nothing was spent. */
 const roiText = (roi) => (roi === null ? '—' : `${roi > 0 ? '+' : roi < 0 ? '−' : ''}${Math.abs(Math.round(roi * 10) / 10)}%`);
-/** Money for costs: whole dollars stay "$85", cents always show two digits ("$2,455.10", not "$2,455.1"). */
-const cents = (n) => (Math.round(Math.abs(n) * 100) % 100 ? `${n < 0 ? '−' : ''}$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : moneyUsd(n));
+/** Money for costs, in the chosen currency: whole amounts stay "$85", cents always show two digits ("$2,455.10", not "$2,455.1"). */
+const cents = money;
 /** Money with its sign: "+$1,200", "−$300", "$0". */
-const signedMoney = (n) => `${n > 0 ? '+' : ''}${cents(n)}`;
+const signedMoney = (n) => { const shown = cents(n); return n > 0 && /[1-9]/.test(shown) ? `+${shown}` : shown; };
 

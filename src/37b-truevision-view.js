@@ -1,20 +1,38 @@
-// ---------- the TrueVision screen: every level TrueVision has now ----------
-// From the top bar: QQQ, SPY or GLD's live book from the TrueVision server, its levels high to low on the future
-// (NQ, ES, GC) and on the ETF, how far each is from spot, and how many measures agree on it; then the plan's levels
-// when that day's plan was loaded in the Plan tab. Loads when opened and on Refresh, never on its own.
+// ---------- the TrueVision screen ----------
+// Pick the market once (NQ, ES, GC), then what to look at: Plan (options and order flow together), Options flow (the QQQ, SPY or GLD
+// book), Order flow (the future itself) and News, which is about the whole market.
+const TV_MODES = [['plan', 'Plan'], ['options', 'Options flow'], ['flow', 'Order flow'], ['news', 'News']];
+const TV_NAMES = { QQQ: 'Nasdaq', SPY: 'S&P 500', GLD: 'Gold' };
+/** The day at the top is the market's (New York's), because "today" on these pages means that day; the city is named when the
+ *  reader's own date is another one. */
+function tvDayLabel(style, now = Date.now()) {
+  const say = (o) => new Intl.DateTimeFormat(LANG === 'vi' ? 'vi-VN' : 'en-GB', { weekday: style, day: 'numeric', month: style, ...o }).format(new Date(now));
+  const ny = say({ timeZone: 'America/New_York' });
+  return ny === say({}) ? ny : `${ny} · New York`;
+}
 class TrueVisionView extends ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
-    this.ticker = 'QQQ';
+    this.ticker = 'QQQ'; // the market: its ETF names it here, its future on the screen
+    this.mode = this.firstMode();
     this.books = {}; // ticker -> the book last loaded
     this.errors = {}; // ticker -> why it did not load
-    this.loading = '';
+    this.loading = new Set(); // the tickers whose book is on its way: each loads by itself, so one picked while another loads is not forgotten
     this.section = 'brief'; // Option API books: which part of the book is shown
+    this.unit = 'fut'; // 'fut' (NQ/ES/GC) or 'etf' (QQQ/SPY/GLD)
     this.expScope = 'all'; this.expMetric = 'gex';
     this.replay = { date: '', step: 15, data: null, i: 0, days: null, err: '' };
-    this.news = { window: 'day', sector: '', shown: 40, items: null, at: 0 };
+    this.flow = { part: 'flow', data: {}, errors: {}, loading: '' }; // order flow by future, for Plan and Order flow
+    this.news = { window: 'day', sector: '', all: false, shown: 25, items: null, at: 0 };
   }
+  /** What opens first: the plan when there is order flow to build it from, the options when that is the key at hand, else News, which needs none. */
+  firstMode() { return this.plugin.ofReady() ? 'plan' : this.ready() ? 'options' : 'news'; }
+  /** The future of the chosen market, and whether TrueVision has its order flow (GC has options only). */
+  future() { return (TV_FUTURES[this.ticker] || [''])[0]; }
+  hasFlow() { return !!FP_SET[this.future()]; }
+  /** On a phone the page has its own head (phoneHead) and its parts are plain words. */
+  phone() { return !!document.body.classList && document.body.classList.contains('is-phone'); }
   getViewType() { return TV_VIEW_TYPE; }
   getDisplayText() { return 'TrueVision'; }
   getIcon() { return 'crosshair'; }
@@ -23,62 +41,157 @@ class TrueVisionView extends ItemView {
     this.register(keepLocalized(this.contentEl));
     playEnter(this.contentEl);
     this.render();
-    this.load();
+    this.need();
+    // order flow keeps itself current while it is on screen and the market trades (once a minute), and headlines every 15 minutes: never under a finger or the wheel
+    for (const type of ['scroll', 'pointerdown', 'wheel']) this.registerDomEvent(this.contentEl, type, () => { this.touched = Date.now(); }, { capture: true, passive: true });
+    this.registerInterval(window.setInterval(() => this.freshen(), 20000));
+  }
+  /** Reads what is open again when it has gone stale, is on screen and nobody is touching it. */
+  freshen() {
+    if (Date.now() - (this.touched || 0) < 5000 || document.hidden || !this.contentEl.isConnected || !this.contentEl.offsetParent) return;
+    if (this.mode === 'news') { if (this.news.at && Date.now() - this.news.at > 15 * 60000) this.loadNews(); return; }
+    const d = this.flow.data[this.future()], book = this.books[this.ticker];
+    // news coming up, or the close passing, changes the line over the answers
+    if (this.nowKey && (this.mode === 'plan' || (this.mode === 'options' && this.section === 'brief')) && this.bar && this.bar.isConnected && this.nowKey !== tvNowKey(this, book)) {
+      softRender(this, () => this.renderBody());
+    }
+    if ((this.mode === 'plan' || this.mode === 'flow') && d && d.status === 'live' && Date.now() - d.at >= 60000) this.loadFlow();
   }
   ready() { return !!(this.plugin.settings.tvUrl && this.plugin.settings.tvKey); }
   async load() {
+    if (this.mode === 'news') return this.loadNews(true);
+    if (this.mode === 'plan' || this.mode === 'flow') return this.loadFlow(true);
     const t = this.ticker;
-    if (t === 'news') return this.loadNews(true);
-    if (this.loading || !this.ready()) return;
-    this.loading = t;
+    if (this.loading.has(t) || !this.ready()) return;
+    this.loading.add(t);
     this.paintRefresh(); // only the button says "Loading…": the page is not drawn again for it
+    if (!this.books[t] && this.bar && this.bar.isConnected) this.renderBody(); // the first read: say what is on its way instead of an empty page
     try {
       this.books[t] = await this.plugin.loadTvBook(t);
       delete this.errors[t];
     } catch (e) {
       this.errors[t] = e.message;
     }
-    this.loading = '';
+    this.loading.delete(t);
     this.paintRefresh();
     // the book arrived: only what sits under the tab bar is drawn again, in place (the header and the bar stay, no entrance replays, the scroll holds)
-    if (this.contentEl.isConnected && this.ticker === t && this.bar && this.bar.isConnected) softRender(this, () => this.renderBody());
+    if (this.contentEl.isConnected && this.mode === 'options' && this.ticker === t && this.bar && this.bar.isConnected) softRender(this, () => this.renderBody());
+  }
+  /** Whether what the open tab shows is on its way. */
+  busy() { return this.mode === 'news' ? this.news.loading : this.mode === 'options' ? this.loading.has(this.ticker) : !!this.flow.loading; }
+  /** Loads what the open page needs and does not have yet. */
+  need() {
+    if (this.mode === 'news') this.loadNews();
+    else if (this.mode === 'options') { if (!this.books[this.ticker]) this.load(); }
+    else if (this.hasFlow() && !this.flow.data[this.future()]) this.loadFlow();
+  }
+  /** Opens a page, and a market with it when one is named. */
+  go(mode, ticker) {
+    this.mode = mode;
+    if (ticker) this.ticker = ticker;
+    this.stopReplay();
+    this.render();
+    this.contentEl.scrollTop = 0;
+    this.need();
+  }
+  /** Opens the tab an answer comes from. */
+  openAnswer(to) {
+    if (to.section) this.section = to.section;
+    if (to.part) this.flow.part = to.part;
+    this.go(to.mode);
   }
   /** The Refresh button's label and state, set in place. */
   paintRefresh() {
     const b = this.refreshBtn;
     if (!b) return;
-    const busy = this.ticker === 'news' ? this.news.loading : !!this.loading;
+    const busy = !!this.busy();
     const text = tx(busy ? 'Loading…' : 'Refresh');
     const label = b.querySelector ? b.querySelector('.vk-btn-label') : null;
     if (label && label.textContent !== text) label.setText(text);
     if (b.getAttribute && b.getAttribute('aria-label') !== text) b.setAttribute('aria-label', text);
     b.disabled = busy;
+    if (this.whenEl) this.whenEl.setText(this.whenText());
+  }
+
+  /** The small line by the market: when the headlines were read, and on a phone the day and the prices chosen. */
+  whenText() {
+    const own = this.mode === 'news' ? (this.news.at ? bt('Updated {a}', { a: new Date(this.news.at).toTimeString().slice(0, 5) }) : '') : this.phone() && this.mode === 'options' && this.unit === 'etf' ? bt('Prices in {a}', { a: this.ticker }) : '';
+    if (!this.phone()) return own;
+    return [tvDayLabel('short'), own].filter(Boolean).join(' · ');
+  }
+  /** The head on a phone: the market is the title and opens its own menu, Refresh is one icon, the four pages are one switch. Returns the bar. */
+  phoneHead(root) {
+    const bar = root.createDiv({ cls: 'vk-tv-bar vk-tv-phone' }), top = bar.createDiv({ cls: 'vk-tv-top' });
+    const news = this.mode === 'news'; // about the whole market: nothing to pick
+    const name = top.createEl(news ? 'div' : 'button', { cls: 'vk-tv-name', attr: news ? {} : { 'aria-haspopup': 'menu', 'aria-label': `${tx('Market')}: ${this.future()}` } });
+    name.createSpan({ cls: 'vk-tv-title', text: news ? tx('US market') : this.future() });
+    if (!news) { setIcon(name.createSpan({ cls: 'vk-tv-chev' }), 'chevron-down'); name.addEventListener('click', () => this.marketMenu(name)); }
+    this.whenEl = name.createSpan({ cls: 'vk-tv-when' });
+    this.refreshBtn = vkButton(top, tx('Refresh'), () => this.load(), { kind: 'quiet', icon: 'refresh-cw', iconOnly: true });
+    vkTabs(bar, TV_MODES.map(([k, label]) => [k, tx(label)]), this.mode, (k) => this.go(k), { cls: 'vk-tv-modes' });
+    return bar;
+  }
+  /** NQ, ES or GC, and on the options pages whether prices are the future's or the ETF's. */
+  marketMenu(at) {
+    const menu = new Menu(), b = this.books[this.ticker];
+    for (const t of Object.keys(TV_FUTURES)) menu.addItem((it) => it.setTitle(`${TV_FUTURES[t][0]} · ${tx(TV_NAMES[t])}`).setChecked(t === this.ticker).onClick(() => { if (t !== this.ticker) this.go(this.mode, t); }));
+    if (this.mode === 'options' && b && b.ratio && b.future) {
+      menu.addSeparator();
+      for (const [k, a] of [['fut', b.future], ['etf', b.ticker]]) menu.addItem((it) => it.setTitle(bt('Prices in {a}', { a })).setChecked(this.unit === k).onClick(() => { this.unit = k; this.paintRefresh(); softRender(this, () => this.renderBody()); }));
+    }
+    const r = at.getBoundingClientRect();
+    menu.showAtPosition({ x: r.left, y: r.bottom + 4 });
   }
 
   render() {
     const root = this.contentEl;
     root.empty();
     this.bar = null;
-    this.refreshBtn = null;
+    this.refreshBtn = this.whenEl = null;
     root.addClass('tvj-dashboard');
     this.plugin.renderNav(root.createDiv({ cls: 'tvj-head' }), TV_VIEW_TYPE);
     // its own title in the page, which scrolls away: the one in the sticky bar lay over the levels
-    if (isLiquid()) {
-      root.addClass('tvj-lq-page');
-      root.addClass('tvj-tv-page'); // no heading of its own: the top wordmark reads "true VISION" here (styles.css)
-      lqPageHead(root, '', new Date().toLocaleDateString(LANG === 'vi' ? 'vi-VN' : 'en-GB', { weekday: 'long', day: 'numeric', month: 'long' }));
-    }
-    const bar = root.createDiv({ cls: 'vk-tabbar' });
-    vkTabs(bar, [...Object.keys(TV_FUTURES).map((t) => [t, t]), ['news', tx('News')]], this.ticker, (t) => {
-      this.ticker = t;
-      this.render();
-      if (t === 'news') this.loadNews();
-      else if (!this.books[t]) this.load();
-    });
+    root.addClass('tvj-lq-page');
+    root.addClass('tvj-tv-page'); // no heading of its own: the top wordmark reads "true VISION" here (styles.css)
+    if (this.phone()) { this.bar = this.phoneHead(root); this.paintRefresh(); this.renderBody(); return; }
+    lqPageHead(root, '', tvDayLabel('long'));
+    const bar = root.createDiv({ cls: 'vk-tabbar vk-tv-bar' });
+    let end = bar;
+    vkTabs(bar, TV_MODES.map(([k, label]) => [k, tx(label)]), this.mode, (k) => this.go(k), { cls: 'vk-tv-modes' });
+    end = bar.createDiv({ cls: 'vk-tv-end' });
+    // News is about the whole market, so there is no market to pick there
+    if (this.mode !== 'news') vkTabs(end, Object.keys(TV_FUTURES).map((t) => [t, TV_FUTURES[t][0]]), this.ticker, (t) => this.go(this.mode, t), { cls: 'vk-tv-market' }).setAttribute('aria-label', tx('Market'));
+    else this.whenEl = end.createSpan({ cls: 'vk-tv-when' });
     this.bar = bar;
-    this.refreshBtn = vkButton(bar, tx(this.loading ? 'Loading…' : 'Refresh'), () => this.load(), { kind: 'secondary', icon: 'refresh-cw' });
+    this.refreshBtn = vkButton(end, tx(this.busy() ? 'Loading…' : 'Refresh'), () => this.load(), { kind: 'secondary', icon: 'refresh-cw' });
     this.paintRefresh();
     this.renderBody();
+  }
+
+  /** The options book the plan of a future is read with (QQQ for NQ, SPY for ES), read again after five minutes or when asked. */
+  async planBook(symbol, again) {
+    const t = FP_SET[symbol].etf, at = this.bookAt = this.bookAt || {};
+    if (!this.ready() || !this.plugin.tvOpt() || (this.books[t] && !again && Date.now() - (at[t] || 0) < 300000)) return;
+    try { this.books[t] = await this.plugin.loadTvBook(t); at[t] = Date.now(); delete this.errors[t]; } catch (e) { this.errors[t] = e.message; }
+  }
+  /** The order flow of the chosen future, and its options for the plan. A market picked while another loads is loaded right after. */
+  async loadFlow(again = false) {
+    const st = this.flow, k = this.future();
+    if (st.loading || !this.hasFlow() || !this.plugin.ofReady()) return;
+    st.loading = k;
+    this.paintRefresh();
+    try {
+      [st.data[k]] = await Promise.all([this.plugin.loadFlow(k), this.planBook(k, again)]);
+      delete st.errors[k];
+    } catch (e) {
+      st.errors[k] = e.message;
+    }
+    st.loading = '';
+    this.paintRefresh();
+    if (!this.contentEl.isConnected || (this.mode !== 'plan' && this.mode !== 'flow')) return;
+    if (this.bar && this.bar.isConnected) softRender(this, () => this.renderBody());
+    const now = this.future();
+    if (now !== k && this.hasFlow() && !st.data[now] && !st.errors[now]) this.loadFlow();
   }
 
   /** Headlines: the kept ones at once, fetched again when older than 15 minutes (or on Refresh). */
@@ -95,54 +208,75 @@ class TrueVisionView extends ItemView {
     }
     this.news.loading = false;
     this.paintRefresh();
-    if (this.contentEl.isConnected && this.ticker === 'news' && this.bar && this.bar.isConnected) softRender(this, () => this.renderBody());
+    if (this.contentEl.isConnected && this.mode === 'news' && this.bar && this.bar.isConnected) softRender(this, () => this.renderBody());
   }
 
-  /** The News screen: the lean by window, the calendar, the sectors and the headlines. */
+  /** The News screen: what the headlines say happened, day by day for a month; the calendar; the sectors; the headlines. */
   newsBody(root) {
     const st = this.news, box = root.createDiv({ cls: 'vk-news' });
-    if (this.errors.news) box.createEl('p', { cls: 'tvj-muted', text: this.errors.news });
-    if (!st.items) { box.createEl('p', { cls: 'tvj-muted', text: tx('Getting the headlines…') }); this.plugin.renderCalendarCard(box); return; }
-    const book = newsBook(st.items, st.window);
+    if (this.errors.news) box.createEl('p', { cls: 'tvj-muted', text: this.errors.news, attr: { role: 'alert' } });
+    const alert = tvNewsCard(this, box); // Vision: the calendar's answer comes first
+    if (!st.items) { box.createEl('p', { cls: 'tvj-muted', text: tx('Getting the headlines…'), attr: { role: 'status' } }); this.plugin.renderCalendarCard(box, alert); return; }
+    const book = newsBook(st.items, st.window), l = book.leans[st.window];
     const redraw = () => softRender(this, () => this.renderBody());
-    const word = { long: 'Lean long', short: 'Lean short', balanced: 'Balanced', none: 'Too few' };
-    const lean = vkCard(box, { label: tx('Headline lean') });
+    const word = { long: 'Mostly good for US stocks', short: 'Mostly bad for US stocks', balanced: 'Good and bad in equal measure', none: 'Too few headlines to say' };
     const spans = [['day', '24 hours'], ['week', '7 days'], ['month', '30 days']];
-    const tiles = lean.createDiv({ cls: 'vk-news-leans' });
-    for (const [key, label] of spans) {
-      const l = book.leans[key];
-      const b = vkToggle(tiles, '', st.window === key, () => { st.window = key; st.shown = 40; redraw(); }, { cls: `vk-news-lean is-${l.side}` });
-      b.createSpan({ cls: 'vk-news-span', text: tx(label) });
-      b.createSpan({ cls: 'vk-news-side', text: tx(word[l.side]) });
-      this.newsBar(b, l);
-      b.createSpan({ cls: 'vk-news-count', text: tx(`${l.up} up · ${l.down} down · ${l.total} headlines`) });
+
+    const read = vkCard(box, { cls: 'vk-tvb-hero vk-news-read' }), top = read.createDiv({ cls: 'vk-news-top' });
+    vkLabel(top, tx('What the headlines say'));
+    vkTabs(top, spans.map(([k, label]) => [k, tx(label)]), st.window, (k) => { st.window = k; st.shown = 25; redraw(); });
+    read.createEl('h2', { cls: 'vk-tvb-headline', text: tx(word[l.side]) });
+    read.createDiv({ cls: 'vk-news-sum', text: l.up + l.down ? bt('{a} good, {b} bad. The other {c} report no move.', { a: l.up, b: l.down, c: l.total - l.up - l.down }) : bt('{a} headlines, none of them about a move.', { a: l.total }) });
+    this.newsDays(read, book.days, { day: 2, week: 7, month: 30 }[st.window]);
+    read.createDiv({ cls: 'vk-note', text: bt('This describes the day, it does not call the next one. Over {a} trading days it matched QQQ\'s move that same day {b}% of the time, and the next day {c}%: a coin flip.', { a: NEWS_CHECK.days, b: NEWS_CHECK.same, c: NEWS_CHECK.next }) });
+
+    this.plugin.renderCalendarCard(box, alert);
+
+    let host = box;
+    if (this.phone()) { // nine rows of sectors: one tap down on a phone, and it stays open while they are tapped
+      host = box.createEl('details', { cls: 'vk-tvb-numbers', attr: st.sectorsOpen || st.sector ? { open: '' } : {} });
+      host.createEl('summary', { text: tx('By sector') });
+      host.addEventListener('toggle', () => { st.sectorsOpen = host.open; });
     }
-    lean.createDiv({ cls: 'vk-note', text: tx('Counted from words in headlines, heavier for high impact. It is not a forecast and has not been tested against price.') });
-    this.plugin.renderCalendarCard(box);
-    const sec = vkCard(box, { label: tx('By sector') });
+    const sec = vkCard(host, { label: this.phone() ? '' : tx('By sector'), cls: 'vk-news-sectors' }), way = { long: 'Went up', short: 'Went down', balanced: 'Mixed', none: '' };
     for (const s of book.sectors) {
-      const row = vkToggle(sec, '', st.sector === s.name, () => { st.sector = st.sector === s.name ? '' : s.name; st.shown = 40; redraw(); }, { cls: `vk-news-sector is-${s.side}` });
+      const row = vkToggle(sec, '', st.sector === s.name, () => { st.sector = st.sector === s.name ? '' : s.name; st.shown = 25; redraw(); }, { cls: `vk-news-sector is-${s.side}` });
       row.createSpan({ cls: 'vk-news-name', text: tx(s.name) });
       this.newsBar(row, s);
-      row.createSpan({ cls: 'vk-news-count', text: `${tx(word[s.side])} · ${s.total}` });
+      row.createSpan({ cls: 'vk-news-count', text: [tx(way[s.side]), String(s.total)].filter(Boolean).join(' · ') });
     }
-    const list = st.sector ? book.list.filter((n) => n.sectors.includes(st.sector)) : book.list;
-    const feed = vkCard(box, { label: st.sector ? `${tx('Headlines')} · ${tx(st.sector)}` : tx('Headlines') });
-    const ago = (at) => { const m = Math.max(0, Math.round((Date.now() - at) / 60000)); return m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`; };
+    sec.createDiv({ cls: 'vk-note', text: tx('Which way each one went itself. Rates count as up when they ease. Tap one to see its headlines.') });
+
+    const mine = st.sector ? book.list.filter((n) => n.sectors.includes(st.sector)) : book.list;
+    const list = st.all ? mine : mine.filter((n) => n.dir || n.impact !== 'Low');
+    const feed = vkCard(box, { cls: 'vk-news-feed' }), head = feed.createDiv({ cls: 'vk-news-top' });
+    vkLabel(head, st.sector ? `${tx('Headlines')} · ${tx(st.sector)}` : tx('Headlines'));
+    vkTabs(head, [['key', `${tx('Market moving')} ${mine.filter((n) => n.dir || n.impact !== 'Low').length}`], ['all', `${tx('All')} ${mine.length}`]], st.all ? 'all' : 'key', (k) => { st.all = k === 'all'; st.shown = 25; redraw(); });
+    const now = Date.now(), old = (n) => now - n.at > 7 * 86400000; // Google keeps only the date of anything older
+    const ago = (n) => { const m = Math.max(0, Math.round((now - n.at) / 60000)); return m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : old(n) ? new Date(n.at).toLocaleDateString(LANG === 'vi' ? 'vi-VN' : 'en-GB', { day: 'numeric', month: 'short' }) : `${Math.round(m / 1440)}d`; };
     for (const n of list.slice(0, st.shown)) {
-      const row = feed.createDiv({ cls: 'vk-news-item' });
-      row.createSpan({ cls: `vk-news-dir is-${n.dir > 0 ? 'up' : n.dir < 0 ? 'down' : 'flat'}`, text: n.dir > 0 ? '▲' : n.dir < 0 ? '▼' : '·', attr: { 'aria-label': tx(n.dir > 0 ? 'Up' : n.dir < 0 ? 'Down' : 'No direction') } });
+      const row = feed.createDiv({ cls: `vk-news-item is-${n.impact.toLowerCase()}` });
+      row.createSpan({ cls: `vk-news-dir is-${n.dir > 0 ? 'up' : n.dir < 0 ? 'down' : 'flat'}`, text: n.dir > 0 ? '▲' : n.dir < 0 ? '▼' : '·', attr: { role: 'img', 'aria-label': tx(n.dir > 0 ? 'Good for stocks' : n.dir < 0 ? 'Bad for stocks' : 'No direction'), title: n.words.map(([w]) => w).join(', ') } });
       const main = row.createDiv({ cls: 'vk-news-main' });
       main.createEl('a', { cls: 'vk-news-title', text: n.title, href: n.link, attr: { target: '_blank', rel: 'noopener' } });
-      const meta = main.createDiv({ cls: 'vk-news-meta' });
-      meta.createSpan({ text: `${n.source} · ${ago(n.at)}` });
-      vkChip(meta, tx(n.impact), n.impact === 'High' ? 'accent' : '');
-      for (const s of n.sectors) vkChip(meta, tx(s), '');
-      if (n.words.length) meta.createSpan({ cls: 'vk-news-words', text: n.words.map(([w, sign]) => `${sign > 0 ? '+' : '−'} ${w}`).join(', ') });
+      main.createDiv({ cls: 'vk-news-meta', text: [n.source, ago(n), n.impact === 'High' ? tx('High impact') : '', ...n.sectors.map((x) => tx(x))].filter(Boolean).join(' · ') });
     }
     if (!list.length) feed.createEl('p', { cls: 'tvj-muted', text: tx('No headlines here yet.') });
-    if (list.length > st.shown) vkButton(feed, tx('Show more'), () => { st.shown += 40; redraw(); }, { kind: 'secondary' });
-    box.createDiv({ cls: 'vk-note', text: tx(`Bloomberg, CNBC, MarketWatch, BBC, the Federal Reserve, Reuters and others through Google News. Fetched ${new Date(st.at).toTimeString().slice(0, 5)}.`) });
+    if (list.length > st.shown) vkButton(feed, tx('Show more'), () => { st.shown += 25; redraw(); }, { kind: 'secondary' });
+    box.createDiv({ cls: 'vk-note vk-news-from', text: tx(`Bloomberg, CNBC, MarketWatch, BBC, the Federal Reserve, Reuters and others through Google News. Fetched ${new Date(st.at).toTimeString().slice(0, 5)}.`) });
+  }
+
+  /** A month as a strip: a bar up on a day of good headlines, down on a bad one, the days of the open window at full strength. */
+  newsDays(parent, days, open) {
+    const strip = parent.createDiv({ cls: 'vk-news-days', attr: { role: 'img', 'aria-label': tx('Each day of the last 30: up when its headlines were good for US stocks, down when they were bad.') } });
+    const date = (d) => new Date(`${d}T12:00:00`).toLocaleDateString(LANG === 'vi' ? 'vi-VN' : 'en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+    days.forEach((d, i) => {
+      const cell = strip.createDiv({ cls: `vk-news-day is-${d.side}${i >= days.length - open ? ' is-open' : ''}`, attr: { title: [date(d.day), d.score === null ? tx('Too few headlines to say') : bt('{a} good, {b} bad', { a: d.up, b: d.down }), d.lead].filter(Boolean).join('\n') } });
+      const bar = cell.createDiv({ cls: 'vk-news-dbar' });
+      bar.style.setProperty('--h', d.score === null ? '0' : String(Math.max(0.06, Math.abs(d.score))));
+    });
+    const foot = parent.createDiv({ cls: 'vk-news-axis' });
+    foot.createSpan({ text: date(days[0].day) }); foot.createSpan({ text: tx('Today') });
   }
 
   /** A lean as a bar from the middle: left is short, right is long. */
@@ -158,32 +292,31 @@ class TrueVisionView extends ItemView {
     const root = this.contentEl, bar = this.bar;
     if (!bar) return;
     while (bar.nextSibling) root.removeChild(bar.nextSibling);
-    if (this.ticker === 'news') return this.newsBody(root);
+    if (this.mode === 'news') return this.newsBody(root);
+    if (this.mode === 'plan' || this.mode === 'flow') return renderFlow(this, root);
     if (!this.ready()) {
       root.createDiv({ cls: 'tvj-card tvj-empty' }).createEl('p', { cls: 'tvj-muted', text: 'Add the TrueVision server and key in Settings.' });
       return;
     }
     const b = this.books[this.ticker], err = this.errors[this.ticker];
+    if (!b) {
+      const card = root.createDiv({ cls: 'tvj-card tvj-empty tvj-tv-wait', attr: { role: 'status' } });
+      card.createEl('p', { cls: 'tvj-muted', text: err || (this.busy() ? `${tx('Reading the levels for')} ${this.ticker}…` : tx('No levels yet.')) });
+      if (!this.busy()) vkButton(card, tx('Try again'), () => this.load(), { icon: 'refresh-cw' });
+      return;
+    }
     if (err) root.createEl('p', { cls: 'tvj-muted', text: err });
     if (!b) return;
-    if (isLiquid() && b.opt) return this.renderOpt(root, b);
+    if (b.opt) return this.renderOpt(root, b);
     const fut = b.future || '';
     const onFut = (x) => (b.ratio && x != null ? futTick(fut, x * b.ratio) : null);
 
     // the book at a glance: spot, the dealers' net gamma, the expected move and IV
-    const liquid = isLiquid();
-    const tiles = root.createDiv({ cls: liquid ? 'vk-stats vk-stats--4' : 'tvj-tiles' });
+    const tiles = root.createDiv({ cls: 'vk-stats vk-stats--4' });
     const tile = (label, value, sub, cls) => {
-      if (liquid) {
-        const body = vkCard(tiles, { label: tx(label), cls: 'vk-stat-card' });
-        const [v, u] = vkUnitSplit(value);
-        vkFigure(body, v, sub || '', { size: 'l', unit: u, numTone: cls === 'tvj-pos' ? 'gain' : cls === 'tvj-neg' ? 'lose' : '' });
-        return;
-      }
-      const el = tiles.createDiv({ cls: 'tvj-tile' });
-      el.createDiv({ cls: 'tvj-tile-label', text: label });
-      fitValue(el.createDiv({ cls: `tvj-tile-value ${cls || ''}`, text: value }));
-      if (sub) el.createDiv({ cls: 'tvj-muted', text: sub });
+      const body = vkCard(tiles, { label: tx(label), cls: 'vk-stat-card' });
+      const [v, u] = vkUnitSplit(value);
+      vkFigure(body, v, sub || '', { size: 'l', unit: u, numTone: cls === 'tvj-pos' ? 'gain' : cls === 'tvj-neg' ? 'lose' : '' });
     };
     tile('Spot', b.ratio ? onFut(b.spot).toFixed(2) : String(b.spot), b.ratio ? `${b.ticker} ${b.spot}` : '');
     if (b.net != null) tile(b.book === 'ALL' ? 'Net GEX' : 'Net GEX 0DTE', `${b.net >= 0 ? '+' : ''}${b.net}`, b.net >= 0 ? 'dealers long: dampen' : 'dealers short: amplify', b.net >= 0 ? 'tvj-pos' : 'tvj-neg');
@@ -192,34 +325,24 @@ class TrueVisionView extends ItemView {
 
     const stamp = `${b.book} · ${b.date} ${b.time} ET${b.ratio ? '' : ` · ${tx(`No ${fut} price for that minute: levels on ${b.ticker} only.`)}`}`;
     let levels;
-    if (liquid) {
-      levels = vkCard(root, { label: tx('Levels'), cls: 'vk-levels' });
-      levels.createDiv({ cls: 'vk-note', text: stamp });
-    } else {
-      levels = root.createDiv({ cls: 'tvj-card' });
-      const head = levels.createDiv({ cls: 'tvj-card-head' });
-      head.createDiv({ cls: 'tvj-card-title', text: 'Levels' });
-      head.createDiv({ cls: 'tvj-muted', text: stamp });
-    }
+    levels = vkCard(root, { label: tx('Levels'), cls: 'vk-levels' });
+    levels.createDiv({ cls: 'vk-note', text: stamp });
     this.levelTable(levels, b, b.levels);
 
     this.planCard(root, b);
   }
 
   /** The plan TrueVision sent that morning, when it was loaded into the day note. */
-  planCard(root, b) {
-    const liquid = isLiquid();
+  planCard(root, b, flat) {
     const plan = this.plugin.dayTvPlan(b.date, 'all');
     if (plan && plan.ticker === b.ticker) {
       const sent = plan.sent ? `${tx('sent')} ${String(plan.sent).slice(11, 16)} ET` : '';
       let box;
-      if (liquid) {
-        box = vkCard(root, { label: tx('Trade plan levels'), chip: sent ? { text: sent } : undefined, cls: 'vk-levels' });
+      if (flat) {
+        vkListHead(root, tx('Trade plan levels'), sent);
+        box = root.createDiv();
       } else {
-        box = root.createDiv({ cls: 'tvj-card' });
-        const h = box.createDiv({ cls: 'tvj-card-head' });
-        h.createDiv({ cls: 'tvj-card-title', text: 'Trade plan levels' });
-        if (sent) h.createDiv({ cls: 'tvj-muted', text: sent });
+        box = vkCard(root, { label: tx('Trade plan levels'), chip: sent ? { text: sent } : undefined, cls: 'vk-levels' });
       }
       this.levelTable(box, { ...plan, spot: b.spot }, plan.levels);
     }
@@ -229,20 +352,35 @@ class TrueVisionView extends ItemView {
 
   /** The section tabs, then the part of the book chosen: Brief, Levels, Exposure, Dealer hedging, Volatility, Replay. */
   renderOpt(root, b) {
-    const parts = [['brief', tx('Brief')], ['levels', tx('Levels')], ['exposure', tx('Exposure')], ['hedging', tx('Dealer hedging')], ['volatility', tx('Volatility')], ['replay', tx('Replay')]];
+    const phone = this.phone();
+    const parts = [['brief', tx('Brief')], ['levels', tx('Levels')], ['exposure', tx('Exposure')], ['hedging', tx('Hedging')], ['volatility', tx('Volatility')], ...(b.opt && b.opt.drift ? [['money', tx('Net drift')]] : []), ['replay', tx('Replay')]];
     if (!parts.some(([k]) => k === this.section)) this.section = 'brief';
-    vkTabs(root.createDiv({ cls: 'vk-tvo-parts' }), parts, this.section, (k) => { this.section = k; this.stopReplay(); softRender(this, () => this.renderBody()); }, { cls: 'vk-tvo-tabs' });
-    const r = b.ratio, fut = b.future || '';
+    const bar = root.createDiv({ cls: 'vk-tvo-parts' });
+    const row = vkTabs(bar, parts, this.section, (k) => { this.section = k; this.stopReplay(); softRender(this, () => this.renderBody()); }, { cls: 'vk-tvo-tabs' });
+    { // one line that scrolls when the words are long: the lit one in view, a fade while more follow
+      const on = row.vkTabs.get(this.section), more = () => { row.toggleClass('is-more', row.scrollLeft + row.clientWidth < row.scrollWidth - 4); row.toggleClass('is-off-left', row.scrollLeft > 4); };
+      if (on && on.offsetLeft + on.offsetWidth > row.clientWidth - 40) row.scrollLeft = on.offsetLeft - row.clientWidth / 2;
+      row.addEventListener('scroll', more, { passive: true });
+      more();
+    }
+    if (!phone && b.ratio && b.future) { // on a phone it is in the market's menu
+      const unit = bar.createDiv({ cls: 'vk-tvo-unit' });
+      vkLabel(unit, tx('Prices in'));
+      vkTabs(unit, [['fut', b.future], ['etf', b.ticker]], this.unit, (k) => { this.unit = k; softRender(this, () => this.renderBody()); });
+    }
+    const etf = this.unit === 'etf' || !b.ratio;
+    const r = etf ? null : b.ratio, fut = b.future || '';
+    const vb = etf ? tvBookIn(b, b.ticker) : b;
     const ctx = {
       r, fut, onF: (x) => (r && x !== null && x !== undefined ? futTick(fut, x * r) : x),
       price: (x) => (x === null || x === undefined ? '—' : r ? futTick(fut, x * r).toFixed(2) : String(x)),
       pts: (x) => (x === null || x === undefined ? '—' : r ? (x * r).toFixed(0) : String(Math.round(x * 100) / 100)),
     };
-    const stamp = `${b.ticker} · ${b.date} ${b.time} ET${r ? ` · ${fut} = ${b.ticker} × ${r}` : ` · ${tx(`No ${fut} price for that minute: levels on ${b.ticker} only.`)}`}`;
+    const stamp = `${vb.ticker} · ${vb.date} ${vb.time} ET${r ? ` · ${fut} = ${vb.ticker} × ${r}` : b.ratio ? ` · ${vb.ticker}` : ` · ${tx(`No ${fut} price for that minute: levels on ${vb.ticker} only.`)}`}`;
     const body = root.createDiv({ cls: `vk-tvo vk-tvo--${this.section}` });
-    ({ brief: () => this.optBrief(body, b, ctx), levels: () => this.optLevels(body, b, stamp), exposure: () => this.optExposure(body, b, ctx),
-      hedging: () => this.optHedging(body, b, ctx), volatility: () => this.optVolatility(body, b, ctx), replay: () => this.optReplay(body, b) })[this.section]();
-    if (this.section !== 'replay' && this.section !== 'levels') body.createDiv({ cls: 'vk-note vk-tvo-stamp', text: stamp });
+    ({ brief: () => tvBriefPage(this, body, vb), levels: () => tvLevelsPage(this, body, vb), exposure: () => tvExposurePage(this, body, vb, ctx),
+      hedging: () => tvHedgingPage(this, body, vb, ctx), volatility: () => tvVolPage(this, body, vb, ctx), money: () => renderMoney(this, body, vb), replay: () => this.optReplay(body, vb) })[this.section]();
+    if (this.section !== 'replay') body.createDiv({ cls: 'vk-note vk-tvo-stamp', text: stamp });
   }
 
   /** A closed "Numbers" disclosure holding a part's raw tables; returns the box to fill. */
@@ -255,7 +393,7 @@ class TrueVisionView extends ItemView {
   /** Dealer-force rows: a label, a diverging dot gauge and the figure, for GEX, DEX, Vanna and Charm (totals in $M). */
   forceGauges(parent, t, neg) {
     const box = parent.createDiv({ cls: 'vk-tvb-force' });
-    for (const [label, sub, v] of [['Net GEX', neg ? 'dealers short: amplify' : 'dealers long: dampen', t.gex], ['DEX', 'dealer delta, all expiries', t.dex], ['Vanna', 'delta change per IV point', t.vex], ['Charm', 'delta change per day', t.cex]]) {
+    for (const [label, sub, v] of [['Net GEX', neg ? 'dealers short: amplify' : 'dealers long: dampen', t.gex], ['DEX', 'dealer inventory, not a signal', t.dex], ['Vanna', 'matters only while IV is moving', t.vex], ['Charm', 'builds toward the close', t.cex]]) {
       const row = box.createDiv({ cls: 'vk-tvb-frow' });
       const name = row.createDiv({ cls: 'vk-tvb-fname' });
       vkLabel(name, tx(label));
@@ -265,73 +403,58 @@ class TrueVisionView extends ItemView {
     }
   }
 
-  /** The brief: what kind of day the book describes, the pivot and targets, the price map, the dealers' force and volatility. */
-  optBrief(root, b, c) {
-    const br = tvBrief(b), d = b.opt;
-    if (!br) { root.createEl('p', { cls: 'tvj-muted', text: tx('TrueVision has nothing for this yet.') }); return; }
-    const since = tvSinceOpen(d.vol, d.open), leaf = tvLeaf(br, since);
-    const hero = vkCard(root, { label: tx('Brief'), cls: 'vk-tvb-hero' });
-    hero.createEl('h2', { cls: 'vk-tvb-headline', text: br.headline });
-    const chips = hero.createDiv({ cls: 'vk-tvb-chips' });
-    vkChip(chips, tx(br.regime.kind === 'short' ? 'Short gamma' : br.regime.kind === 'long' ? 'Long gamma' : 'Zero gamma'), br.regime.kind === 'short' ? 'lose' : br.regime.kind === 'long' ? 'gain' : '');
-    vkChip(chips, tx(br.narrative.kind === 'wide' ? 'Wide session' : br.narrative.kind === 'narrow' ? 'Narrow session' : 'Mixed session'));
-
-    const call = hero.createDiv({ cls: 'vk-tvb-leaf' });
-    call.createDiv({ cls: 'vk-tvb-leaf-title', text: tx(leaf.title) });
-    call.createDiv({ text: tx(leaf.why) });
-    call.createDiv({ cls: 'vk-note', text: tx(leaf.wrong) });
-    if (b.time >= '09:30' && b.time < '10:00') call.createDiv({ cls: 'vk-note', text: tx('Before 10:00 the read is mostly noise. Look again at 10:30.') });
-    if (b.time >= '14:00' && b.time < '15:45') call.createDiv({ cls: 'vk-note', text: tx('After 14:00 charm (time decay) starts to move dealer hedging.') });
-
-    const rows = hero.createDiv({ cls: 'vk-tvb-evidence' });
-    const row = (label, text, tag, extra) => {
-      const el = rows.createDiv({ cls: 'vk-tvb-ev' });
-      vkLabel(el, tx(label));
-      const mid = el.createDiv();
-      mid.createDiv({ text });
-      if (extra) mid.createDiv({ cls: 'vk-note vk-tvb-fig', text: extra });
-      el.createSpan({ cls: 'vk-tvb-tag', text: tx(tag) });
-    };
-    row('Range', br.narrative.why.join(' · ') || tx('Nothing says wide or narrow.'), 'Part tested');
-    row('Gamma', br.regime.why.join(' · ') || tx('No gamma reading.'), 'Tested');
-    const sign = (x) => `${x > 0 ? '+' : ''}${x}`;
-    row('Since open', since ? tx(since.note) : tx(b.time < '09:40' ? 'Compared with 09:35 once the session is under way.' : 'No opening volatility to compare with.'), 'Untested',
-      since ? `${tx('Price')} ${sign(since.price)}% · ATM IV ${sign(since.atm)} · ${tx('Put side')} ${sign(since.put)} · ${tx('Call side')} ${sign(since.call)} · ${tx('IV points, expiry')} ${since.expiry}${since.ratio !== null ? ` · R ${since.ratio}: ${tx(since.ratio > 2.5 ? 'real fear' : since.ratio >= 1.5 ? 'a normal fall' : since.ratio >= 0.5 ? 'a mechanical fall' : 'calm')}` : ''}` : '');
-    hero.createDiv({ cls: 'vk-note', text: tx('This is the decision tree from the lessons: a way to think, not a tested edge. Tested means checked on 500 sessions: the gamma readings are, the IV percentile and term are not.') });
-    hero.createDiv({ cls: 'vk-note', text: tx('Not in the Option API, so not shown: premium flow, net delta. No VIX: volatility is read from the IV term and smile.') });
-
-    const card = vkCard(root, { label: tx('Pivot and targets'), chip: { text: br.unit }, cls: 'vk-tvb-targets' });
-    const prices = card.createDiv({ cls: 'vk-tvb-prices' });
-    for (const [label, list] of [['Targets below', br.down], ['Pivot', br.pivot === null ? [] : [br.pivot]], ['Targets above', br.up]]) {
-      const cell = prices.createDiv({ cls: 'vk-tvb-price' });
-      vkLabel(cell, tx(label));
-      if (!list.length) cell.createSpan({ cls: 'vk-tvb-pnum', text: '—' });
-      for (const x of list) {
-        const item = cell.createDiv({ cls: 'vk-tvb-target' });
-        item.createSpan({ cls: 'vk-tvb-pnum', text: tvPx(x.price) });
-        item.createSpan({ cls: 'vk-tvb-tname', text: x.name });
-        item.createSpan({ cls: 'vk-note', text: x.why });
-      }
-    }
-
-    const map = vkCard(root, { label: tx('Price map'), chip: { text: br.unit }, cls: 'vk-tvb-mapcard' });
-    tvPriceMap(map, br);
-    if (br.em && br.em.low != null) map.createDiv({ cls: 'vk-note', text: bt('Shaded: the expected move, ±{a} points (about 1σ).', { a: br.emPts }) });
-
-    if (d.drift) this.driftCard(root, b, d.drift);
+  /** Loads a future's flow for the options brief and draws the brief again in place, if it is still the one on screen. */
+  async briefFlow(symbol) {
+    if (this.flowWait) return;
+    this.flowWait = true;
+    try { this.flow.data[symbol] = await this.plugin.loadFlow(symbol); } catch (e) { this.flow.errors[symbol] = e.message; }
+    this.flowWait = false;
+    const b = this.books[this.ticker];
+    if (b && this.mode === 'options' && this.section === 'brief' && this.contentEl.isConnected && this.bar && this.bar.isConnected) softRender(this, () => this.renderBody());
   }
 
-  /** Net drift as TrueVision draws it: the future's price over the call and put premium added up since the session began. */
-  driftCard(root, b, dr) {
-    const card = vkCard(root, { label: tx('Net drift'), cls: 'vk-tvo-chart' });
+  /** The first read of the day, kept as it was said, against price since: still open, invalidated, or how far to its targets. */
+  firstReadCard(card, b, br, conf, leaf, d) {
+    const first = b.first;
+    if (!first) { card.createDiv({ cls: 'vk-note', text: tx('The first read of the day is kept at 09:35.') }); return; }
     const hm = (s) => new Date(s * 1000).toLocaleTimeString('en-GB', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit' });
-    const money = (v) => `${v < 0 ? '−' : ''}$${Math.abs(v)}M`;
-    const last = (s) => s[s.length - 1][1], call = last(dr.call), put = last(dr.put);
-    card.createDiv({ cls: 'vk-note', text: bt('Calls {a} · puts {b} · calls less puts {c} · {d} New York', { a: money(call), b: money(put), c: money(Math.round((call - put) * 10) / 10), d: hm(dr.call[dr.call.length - 1][0]) }) });
-    const domain = [dr.call[0][0], dr.call[dr.call.length - 1][0]]; // both panels on the same hours
-    if (dr.price && dr.price.length > 1) this.lineChart(card, [{ name: b.future || b.ticker, cls: 'is-atm', pts: dr.price }], { domain, x: hm, y: (v) => Math.round(v).toLocaleString('en-US') });
-    this.lineChart(card, [{ name: tx('Net call premium'), cls: 'is-call', pts: dr.call }, { name: tx('Net put premium'), cls: 'is-put', pts: dr.put }], { domain, x: hm, y: money });
-    card.createDiv({ cls: 'vk-note', text: tx('Premium bought less premium sold at market, added up through the session. Lines pulling apart show a stronger lean; price going the other way is a warning, not a signal.') });
+    const out = tvReadOutcome(first, d.drift && d.drift.price);
+    const sum = card.createDiv({ cls: 'vk-tvb-ev vk-tvb-first' });
+    vkLabel(sum, tx('First read'));
+    sum.createDiv({ text: `${first.time} · ${tx(first.title)}` });
+    const tones = { hit: 'gain', held: 'gain', working: 'gain', reached: 'gain', partial: 'lose', invalidated: 'lose' };
+    const names = { open: 'Open', working: 'Working', hit: 'Targets reached', held: 'Held', reached: 'First target reached', partial: 'Reached, then failed', invalidated: 'Invalidated', missed: 'Missed', none: 'No direction called', nodata: 'No price line to check' };
+    sum.createSpan({ cls: `vk-tvb-tag ${tones[out.status] === 'lose' ? 'is-down' : tones[out.status] === 'gain' ? 'is-up' : ''}`, text: tx(names[out.status]) });
+    card.createDiv({ cls: 'vk-note', text: bt('Said at {a}: {b} Confluence then: {c} of {d}.', { a: first.time, b: first.headline, c: first.score.agree, d: first.score.checked }) });
+    const lines = card.createDiv({ cls: 'vk-tvb-lean' });
+    const px = (x) => tvPx(x);
+    if (first.invalid) lines.createDiv({ text: `${tx(first.wrong)} ${bt(first.invalid.dir === 'above' ? 'Line: above {a}.' : 'Line: below {a}.', { a: px(first.invalid.price) })}` });
+    if (out.invalidAt) lines.createDiv({ text: bt('Invalidated at {a}, price {b}. The read no longer stands.', { a: hm(out.invalidAt), b: px(out.invalidPx) }) });
+    for (const f of out.facts) {
+      if (f.target !== undefined) lines.createDiv({ text: f.at ? bt('Target {a}: reached at {b}.', { a: px(f.target), b: hm(f.at) }) : bt('Target {a}: {b}% of the way.', { a: px(f.target), b: Math.round(f.progress * 100) }) });
+      else if (f.adverse !== undefined) lines.createDiv({ text: bt('Worst move against it: {a} points.', { a: f.adverse }) });
+      else if (f.range !== undefined) lines.createDiv({ text: bt('Furthest from the first read: {a} of about {b} points expected.', { a: f.range, b: first.emPts }) });
+    }
+    if (out.now !== undefined) lines.createDiv({ text: bt('Price now {a}, {b} points from the first read.', { a: px(out.now), b: `${out.move > 0 ? '+' : ''}${out.move}` }) });
+    if (out.status === 'working' || out.status === 'hit' || out.status === 'held') {
+      const still = conf ? conf.checks.filter((c) => first.votes[c.id] === 'agree' && c.vote === 'agree').map((c) => c.label) : [];
+      if (still.length) lines.createDiv({ text: bt('Still holding it up: {a}.', { a: still.join(', ') }) });
+    }
+    const ch = tvReadChanges(first, br, conf, leaf, b);
+    if (ch && ch.same) lines.createDiv({ text: tx('Nothing has changed since the first read.') });
+    else if (ch) {
+      if (ch.leafChanged) lines.createDiv({ text: bt('The call changed: {a} is now {b}.', { a: tx(first.title), b: tx(leaf.title) }) });
+      if (ch.pivotMoved) lines.createDiv({ text: bt('The pivot moved from {a} to {b}.', { a: px(first.pivot), b: px(ch.pivot) }) });
+      for (const w of ch.walls || []) lines.createDiv({ text: bt('{a}: {b} to {c}.', { a: tx(w.name), b: px(w.from), c: px(w.to) }) });
+      for (const f of ch.flips.slice(0, 4)) lines.createDiv({ text: bt('{a}: {b} to {c}. {d}', { a: f.label, b: tx(f.from === 'agree' ? 'agreed' : f.from === 'against' ? 'was against' : 'had no say'), c: tx(f.to === 'agree' ? 'agrees' : f.to === 'against' ? 'against' : 'no say'), d: f.note }) });
+    }
+    if (out.closed && first.final !== out.status) this.plugin.closeTvRead(first, out.status);
+    const past = Object.values(this.plugin.settings.tvReads || {}).filter((r) => r.ticker === first.ticker && r.final && r.date !== first.date && r.unit !== r.ticker); // a read kept in ETF prices was never checked
+    if (past.length) {
+      const n = (f) => past.filter((r) => f.includes(r.final)).length;
+      card.createDiv({ cls: 'vk-note', text: bt('Earlier days kept: {a} of {b} reached a target or held, {c} were invalidated.', { a: n(['hit', 'held', 'reached', 'partial']), b: past.length, c: n(['invalidated']) }) });
+    }
+    card.createDiv({ cls: 'vk-note', text: tx('Kept as it was said at the first load after 09:35. It is checked against the future\'s price, so it needs the drift price line.') });
   }
 
   /** The smiles of every expiry as one surface: strike across, expiry going back, IV up. Drag to turn it. */
@@ -392,13 +515,13 @@ class TrueVisionView extends ItemView {
     if (!r) return;
     const side = parent.createDiv({ cls: 'vk-tvb-surfread' });
     const part = (label, text) => { const el = side.createDiv(); vkLabel(el, tx(label)); el.createDiv({ text }); };
-    part('Expect', r.day.pts === null ? bt('About ±{p}% in a day.', { p: r.day.pct }) : bt('About ±{n} points ({p}%) in a day.', { n: c.pts(r.day.pts), p: r.day.pct }));
+    part('Priced a day, next expiry', r.day.pts === null ? bt('About ±{p}% in a day.', { p: r.day.pct }) : bt('About ±{n} points ({p}%) a day, from the {e} expiry.', { n: c.pts(r.day.pts), p: r.day.pct, e: r.near.expiry.slice(5) }));
     if (r.shape) part('Across expiries', bt({
       front: 'The near expiry is {g} points above the month: movement is priced now. Expect wider swings.',
       back: 'The near expiry is {g} points under the month: calm is priced for now, more later.',
       flat: 'Near and month are level: nothing special is priced into the next expiry.',
     }[r.shape], { g: Math.abs(r.gap) }));
-    if (r.lean) part('Skew', bt({
+    if (r.lean) part('Skew, next expiry', bt({
       puts: 'Puts are {s} points over calls: heavy demand for downside cover. A fall would likely be fast.',
       calls: 'Calls are about as dear as puts ({s}): upside is being chased. Do not count on a slow grind.',
       normal: 'Puts are {s} points over calls: the usual lean, no side is in a hurry.',
@@ -414,19 +537,18 @@ class TrueVisionView extends ItemView {
     side.createDiv({ cls: 'vk-note', text: tx('What options are pricing, not a forecast of direction.') });
   }
 
-  /** IV rank on a track (with the percentile as a tick), the term's shape and skew, and constant-maturity IV as five dots. */
+  /** IV rank on a track (with the percentile as a tick), the skew, and constant-maturity IV as five dots. */
   volStrip(parent, d) {
-    if (d.ivRank) {
+    const r = d.ivRank;
+    if (r && r.rank !== null) {
       const row = parent.createDiv({ cls: 'vk-tvb-vrow' });
       const name = row.createDiv({ cls: 'vk-tvb-fname' });
       vkLabel(name, tx('IV rank'));
-      name.createSpan({ cls: 'vk-tvb-fsub', text: `${tx('percentile')} ${d.ivRank.pct} · IV30 ${d.ivRank.iv30}%` });
-      tvTrack(row, d.ivRank.rank, d.ivRank.pct, `${tx('IV rank')} ${d.ivRank.rank}, ${tx('percentile')} ${d.ivRank.pct}`);
-      row.createSpan({ cls: 'vk-tvb-fval', text: String(d.ivRank.rank) });
+      name.createSpan({ cls: 'vk-tvb-fsub', text: [r.pct !== null && `${tx('percentile')} ${r.pct}`, r.iv30 !== null && `IV30 ${r.iv30}%`].filter(Boolean).join(' · ') });
+      tvTrack(row, r.rank, r.pct, `${tx('IV rank')} ${r.rank}${r.pct !== null ? `, ${tx('percentile')} ${r.pct}` : ''}`);
+      row.createSpan({ cls: 'vk-tvb-fval', text: `${tx('rank')} ${r.rank}` });
     }
-    const chips = parent.createDiv({ cls: 'vk-tvb-chips' });
-    if (d.shape) vkChip(chips, `${tx('Term structure')}: ${tx(d.shape)}`, d.shape === 'inverted' ? 'lose' : '');
-    if (d.skew30 !== null && d.skew30 !== undefined) vkChip(chips, `25Δ skew ${d.skew30}`);
+    if (d.skew30 !== null && d.skew30 !== undefined) vkChip(parent.createDiv({ cls: 'vk-tvb-chips' }), `${tx('30-day')} 25Δ skew ${d.skew30}`);
     if (d.cm.length > 1) this.cmChart(parent, d.cm);
   }
 
@@ -444,146 +566,46 @@ class TrueVisionView extends ItemView {
     }, 'vk-tvb-cm');
   }
 
-  /** The ladder of every level (TrueVision's and the Hau gamma levels), then the morning plan's. */
-  optLevels(root, b, stamp) {
-    const box = vkCard(root, { label: tx('Levels'), cls: 'vk-levels' });
-    box.createDiv({ cls: 'vk-note', text: stamp });
-    this.levelTable(box, b, b.levels);
-    this.planCard(root, b);
-  }
-
-  /** Exposure by strike: puts to the left, calls to the right (or the net on its side), price on the future. */
-  optExposure(root, b, c) {
-    const d = b.opt;
-    const scopes = [['all', tx('All expiries')], ['0dte', '0DTE']].filter(([k]) => d.exposure[k]);
-    if (!scopes.length) { root.createEl('p', { cls: 'tvj-muted', text: tx('TrueVision has nothing for this yet.') }); return; }
-    if (!d.exposure[this.expScope]) this.expScope = scopes[0][0];
-    const exp = d.exposure[this.expScope];
-    const metrics = [['gex', 'GEX'], ['dex', 'DEX'], ['vex', tx('Vanna')], ['cex', tx('Charm')]].filter(([k]) => Array.isArray(exp[k]));
-    if (!metrics.some(([k]) => k === this.expMetric)) this.expMetric = metrics[0][0];
-    const bar = root.createDiv({ cls: 'vk-tvo-controls' });
-    const again = () => softRender(this, () => this.renderBody());
-    vkTabs(bar, scopes, this.expScope, (k) => { this.expScope = k; again(); });
-    vkTabs(bar, metrics, this.expMetric, (k) => { this.expMetric = k; again(); });
-    const marks = new Map();
-    for (const l of b.levels) { const k = Math.round(l.etf * 100) / 100; if (!marks.has(k)) marks.set(k, []); marks.get(k).push(l); }
-    const card = vkCard(root, { label: `${this.expScope === 'all' ? tx('All expiries') : '0DTE'} · ${metrics.find(([k]) => k === this.expMetric)[1]} ${tx('by strike')} · $M`, cls: 'vk-tvo-chart' });
-    this.exposureChart(card, exp, this.expMetric, b.spot, c, marks);
-  }
-
   /** The strike profile and, under it, one line that reads it. */
   exposureChart(parent, exp, metric, spot, c, marks) {
     if (!tvProfile(parent, exp, metric, spot, c, marks)) return;
     const line = tvProfileReading(exp, metric, spot, c);
     if (line) parent.createDiv({ cls: 'vk-note', text: line });
-  }
-
-  /** What dealers must trade if price moves (a diverging dot chart), charm into the close, the front expiry; the raw tables sit under Numbers. */
-  optHedging(root, b, c) {
-    const d = b.opt, mult = TV_MULT[c.fut];
-    this.forceGauges(vkCard(root, { label: tx('Dealer force'), cls: 'vk-tvb-forcecard' }), b.opt.totals, b.opt.regime.sign === 'negative');
-    const tone = (x) => (x > 0 ? 'gain' : x < 0 ? 'lose' : '');
-    const near = (t) => d.hedge.reduce((a, h) => (Math.abs(h.move - t) < Math.abs(a.move - t) ? h : a), d.hedge[0]);
-    const abs = (m) => tvMoney(m).replace(/^[+−]/, '');
-    if (d.hedge.length) {
-      const dn = near(-1), up = near(1), most = Math.max(...d.hedge.map((h) => Math.abs(h.usd))) || 1;
-      const card = vkCard(root, { label: tx('If price moves'), cls: 'vk-tvb-hedgecard' });
-      card.createDiv({ cls: 'vk-note', text: bt('If price drops {a}%, dealers {b} about {c}. If it rises {d}%, they {e} about {f}.', { a: Math.abs(dn.move), b: tx(dn.usd > 0 ? 'buy' : 'sell'), c: abs(dn.usd), d: up.move, e: tx(up.usd > 0 ? 'buy' : 'sell'), f: abs(up.usd) }) });
-      const key = card.createDiv({ cls: 'vk-tvb-hkey' });
-      key.createSpan({ cls: 'is-down', text: tx('sell') });
-      key.createSpan({ cls: 'is-up', text: tx('buy') });
-      const box = card.createDiv({ cls: 'vk-tvb-hedge' });
-      for (const h of d.hedge) {
-        const row = box.createDiv({ cls: 'vk-tvb-hrow' });
-        row.createSpan({ cls: `vk-tvb-hmove ${h.move > 0 ? 'is-up' : h.move < 0 ? 'is-down' : ''}`, text: `${h.move > 0 ? '+' : h.move < 0 ? '−' : ''}${Math.abs(h.move)}%` });
-        row.createSpan({ cls: 'vk-tvb-hpx', text: c.price(h.spot) });
-        tvGauge(row, h.usd / most, 6, `${h.move}%: ${tx(h.usd > 0 ? 'buy' : 'sell')} ${tvMoney(h.usd)}`);
-        row.createSpan({ cls: `vk-tvb-fval ${h.usd > 0 ? 'is-up' : h.usd < 0 ? 'is-down' : ''}`, text: tvMoney(h.usd) });
-      }
-    }
-    const f = d.front, chips = root.createDiv({ cls: 'vk-tvb-chips' });
-    if (f.magnet) vkChip(chips, `${tx('Magnet')} ${c.price(f.magnet)}`);
-    if (f.pin !== null && f.pin !== undefined) vkChip(chips, `${tx('Pin score')} ${f.pin}`);
-    if (f.settle !== null && f.settle !== undefined) vkChip(chips, `${tx('Minutes to settle')} ${f.settle}`);
-    if (d.charm) {
-      const card = vkCard(root, { label: tx('Charm to the close'), cls: 'vk-tvb-forcecard' });
-      const row = card.createDiv({ cls: 'vk-tvb-frow' });
-      const name = row.createDiv({ cls: 'vk-tvb-fname' });
-      vkLabel(name, tx('Hedge from time decay'));
-      name.createSpan({ cls: 'vk-tvb-fsub', text: `${tx('Minutes left')} ${d.charm.minutes ?? '—'}` });
-      tvGauge(row, tvGaugeFrac(d.charm.usd), 5, `${tx('Charm')} ${tvMoney(d.charm.usd)}`);
-      row.createSpan({ cls: `vk-tvb-fval ${d.charm.usd > 0 ? 'is-up' : d.charm.usd < 0 ? 'is-down' : ''}`, text: tvMoney(d.charm.usd) });
-    }
-    const nums = this.numbers(root);
-    if (d.hedge.length) {
-      const cols = [tx('Move'), `>${c.r ? c.fut : b.ticker}`, tx('Dealers'), `>${tx('Shares')}`, '>$', ...(mult && c.r ? [`>${c.fut} ${tx('contracts')}`] : [])];
-      vkTable(nums.createDiv({ cls: 'vk-tvo-scroll' }), cols, d.hedge.map((h) => [
-        { text: `${h.move > 0 ? '+' : ''}${h.move}%`, tone: tone(h.move) }, c.price(h.spot), tx(h.usd > 0 ? 'buy' : 'sell'),
-        `${h.shares > 0 ? '+' : ''}${(h.shares / 1e6).toFixed(1)}M`, { text: tvMoney(h.usd), tone: tone(h.usd) },
-        ...(mult && c.r ? [{ text: Math.round((h.usd * 1e6) / (h.spot * c.r * mult)).toLocaleString('en-US'), tone: tone(h.usd) }] : [])]));
-    }
-    const sheet = (label, rows) => { vkListHead(nums, tx(label)); vkRows(nums.createDiv({ cls: 'vk-tvo-sheet' }), rows); };
-    if (d.charm) sheet('Charm to the close', [[tx('Minutes left'), String(d.charm.minutes ?? '—')], [tx('Hedge from time decay'), tvMoney(d.charm.usd), '', tone(d.charm.usd)]]);
-    sheet('Front expiry', [[tx('Expiry'), `${f.expiry}${f.dte !== null ? ` · ${f.dte} DTE` : ''}`], [tx('Magnet'), `${c.price(f.magnet)} · ${tvMoney(f.magnetGex)}`],
-      [tx('Max pain'), c.price(f.maxPain)], [tx('Pin score'), String(f.pin ?? '—')], [tx('Net GEX at the pin'), tvMoney(f.pinGex), '', tone(f.pinGex)],
-      [tx('Gross GEX'), tvMoney(f.gross).replace('+', '')], [tx('Share of all GEX'), f.share === null ? '—' : `${(f.share * 100).toFixed(1)}%`],
-      [tx('ATM IV'), f.iv === null ? '—' : `${f.iv}%`], [tx('Minutes to settle'), String(f.settle ?? '—')]]);
-    if (d.hau) sheet('Hau gamma levels', [[tx('Flip'), c.price(d.hau.flip)], [tx('Short gamma'), c.price(d.hau.short)], [tx('Long gamma'), c.price(d.hau.long)],
-      [tx('Net'), tvMoney(d.hau.net), '', tone(d.hau.net)], [tx('Standard'), tvMoney(d.hau.std), '', tone(d.hau.std)]]);
-    sheet('Open interest', [[tx('Most call OI'), c.price(d.oi.call)], [tx('Most put OI'), c.price(d.oi.put)], [tx('Most OI'), c.price(d.oi.total)]]);
-  }
-
-  /** IV by horizon, IV rank, the term structure (ATM bold, 25Δ thin, a dot per expiry) and the smile; the term table sits under Numbers. */
-  optVolatility(root, b, c) {
-    const d = b.opt, grid = tvSurfaceGrid(d.vol, d.vol && d.vol.spot);
-    if (grid) this.surfaceCard(root, b, grid, c);
-    if (d.ivRank || d.cm.length > 1) this.volStrip(vkCard(root, { label: tx('IV by horizon'), cls: 'vk-tvb-volcard' }), d);
-    if (d.term.length) {
-      const card = vkCard(root, { label: tx('Term structure'), chip: d.shape ? { text: tx(d.shape), tone: d.shape === 'inverted' ? 'lose' : '' } : undefined, cls: 'vk-tvo-chart' });
-      this.lineChart(card, [
-        { name: tx('25Δ put'), cls: 'is-put is-thin', pts: d.term.filter((t) => t.p25 !== null).map((t) => [t.dte, t.p25]) },
-        { name: 'ATM', cls: 'is-atm', dots: true, pts: d.term.map((t) => [t.dte, t.iv]) },
-        { name: tx('25Δ call'), cls: 'is-call is-thin', pts: d.term.filter((t) => t.c25 !== null).map((t) => [t.dte, t.c25]) },
-      ], { x: (v) => `${Math.round(v)}${tx('d')}`, y: (v) => `${v}%` });
-    }
-    if (d.smile.length) {
-      const card = vkCard(root, { label: tx('Smile'), cls: 'vk-tvo-chart' });
-      const near = (rows) => rows.filter(([k]) => !b.spot || Math.abs(k / b.spot - 1) <= 0.06);
-      this.lineChart(card, d.smile.map((e, i) => ({ name: `${e.expiry.slice(5)} · ${e.dte}${tx('d')}`, cls: `is-s${i}`, dots: i === 0, pts: near(e.rows) })),
-        { x: (v) => c.price(v), y: (v) => `${v}%`, vline: b.spot, vlabel: tx('Spot') });
-    }
-    if (!d.term.length && !d.smile.length && !d.cm.length) { root.createEl('p', { cls: 'tvj-muted', text: tx('TrueVision has nothing for this yet.') }); return; }
-    if (d.term.length) {
-      vkTable(this.numbers(root).createDiv({ cls: 'vk-tvo-scroll' }), [tx('Expiry'), '>DTE', '>ATM', `>${tx('25Δ put')}`, `>${tx('25Δ call')}`, `>${tx('Expected move')}`, `>${tx('Range')}`, '>RR', '>BF'],
-        d.term.map((t) => [t.expiry, String(t.dte), `${t.iv}%`, t.p25 === null ? '—' : `${t.p25}%`, t.c25 === null ? '—' : `${t.c25}%`, t.em === null ? '—' : `±${c.pts(t.em)}`,
-          t.low === null ? '—' : `${c.price(t.low)} – ${c.price(t.high)}`, t.rr === null ? '—' : String(t.rr), t.bf === null ? '—' : String(t.bf)]));
+    if (metric === 'gex' && spot) {
+      // where the gamma sits: the side with more positive gamma holds price; a lot of negative gamma on one side is where moves speed up
+      const { rows } = tvExposureRows(exp, 'gex', spot, 1);
+      const sum = (f) => rows.filter(f).reduce((a, r) => a + (r.net || 0), 0);
+      const up = sum((r) => r.k > spot), dn = sum((r) => r.k < spot);
+      parent.createDiv({ cls: 'vk-note', text: bt('Gamma above price {a}, below {b}: {c}', { a: tvMoney(up), b: tvMoney(dn), c: tx(up > 0 && dn > 0 ? 'both sides hold price' : up > 0 ? 'the upside holds price, the downside does not' : dn > 0 ? 'the downside holds price, the upside does not' : 'neither side holds price: moves can run') }) });
     }
   }
 
   /** A line chart in SVG, drawn at the box's real width: series [{ name, cls, dots, pts: [[x, y]] }], fmt { x, y } for the axis labels,
-   *  an optional vertical line at fmt.vline. A series with `dots` gets a dot per point. A legend names the series. */
+   *  an optional vertical line at fmt.vline and a shaded stretch fmt.band [x0, x1]; fmt.h sets the height, fmt.bare leaves the x labels to the chart below.
+   *  A series with `dots` gets a dot per point. A legend names the series. */
   lineChart(parent, series, fmt) {
     const all = series.flatMap((s) => s.pts);
     if (all.length < 2) return;
-    const H = 220, L = 44, R = 12, T = 10, B = 26;
+    const L = 44, R = 12, T = 10, B = fmt.bare ? 8 : 26, H = fmt.h || 220;
     const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
     const [x0, x1] = fmt.domain || [Math.min(...xs), Math.max(...xs)], yPad = (Math.max(...ys) - Math.min(...ys)) * 0.08 || 1;
-    const y0 = Math.min(...ys) - yPad, y1 = Math.max(...ys) + yPad;
+    const y0 = Math.min(...ys) - yPad, y1 = fmt.yMax !== undefined ? fmt.yMax : Math.max(...ys) + yPad; // yMax cuts far wings that would squash the rest
     tvChart(parent, H, series.map((s) => s.name).join(', '), (svg, W) => {
-      const X = (v) => L + ((v - x0) / (x1 - x0 || 1)) * (W - L - R), Y = (v) => T + (1 - (v - y0) / (y1 - y0 || 1)) * (H - T - B);
+      const X = (v) => L + ((v - x0) / (x1 - x0 || 1)) * (W - L - R), Y = (v) => T + (1 - (Math.min(v, y1) - y0) / (y1 - y0 || 1)) * (H - T - B);
+      if (fmt.band) svgEl(svg, 'rect', { x: X(fmt.band[0]), y: T, width: Math.max(1, X(fmt.band[1]) - X(fmt.band[0])), height: H - T - B, class: 'vk-tvb-band' });
       for (let i = 0; i <= 3; i++) {
         const v = y0 + ((y1 - y0) * i) / 3, y = Y(v);
         svgEl(svg, 'line', { x1: L, x2: W - R, y1: y, y2: y, class: 'vk-tvo-grid' });
         svgEl(svg, 'text', { x: L - 6, y: y + 3.5, class: 'vk-tvo-axis', 'text-anchor': 'end' }).textContent = fmt.y(Math.round(v * 10) / 10);
       }
       const ticks = W < 440 ? 2 : 4;
-      for (let i = 0; i <= ticks; i++) {
+      for (let i = 0; i <= ticks && !fmt.bare; i++) {
         const v = x0 + ((x1 - x0) * i) / ticks;
         svgEl(svg, 'text', { x: X(v), y: H - 8, class: 'vk-tvo-axis', 'text-anchor': i === 0 ? 'start' : i === ticks ? 'end' : 'middle' }).textContent = fmt.x(Math.round(v * 100) / 100);
       }
       if (fmt.vline && fmt.vline >= x0 && fmt.vline <= x1) {
         svgEl(svg, 'line', { x1: X(fmt.vline), x2: X(fmt.vline), y1: T, y2: H - B, class: 'vk-tvo-vline' });
-        svgEl(svg, 'text', { x: X(fmt.vline) + 4, y: T + 10, class: 'vk-tvo-axis vk-tvo-vlabel' }).textContent = fmt.vlabel || '';
+        svgEl(svg, 'text', { x: X(fmt.vline) + (X(fmt.vline) > W - 110 ? -4 : 4), y: T + 10, class: 'vk-tvo-axis vk-tvo-vlabel', 'text-anchor': X(fmt.vline) > W - 110 ? 'end' : 'start' }).textContent = fmt.vlabel || '';
       }
       for (const s of series) {
         if (s.pts.length < 2) continue;
@@ -593,7 +615,7 @@ class TrueVisionView extends ItemView {
       }
     }, 'vk-tvo-line');
     const legend = parent.createDiv({ cls: 'vk-tvo-line vk-tvo-legend' });
-    for (const s of series) legend.createSpan({ cls: s.cls, text: s.name });
+    for (const s of series) if (s.name) legend.createSpan({ cls: s.cls, text: s.name });
   }
 
   /** A past session, frame by frame: pick a day and a step, then slide (or play) through it. */
@@ -642,14 +664,14 @@ class TrueVisionView extends ItemView {
     if (!ui || !ui.frame.isConnected) return;
     const data = ui.data, f = tvReplayFrame(data, rp.i);
     if (!f) return;
-    const r = data.ratio, fut = data.future;
+    const r = this.unit === 'etf' ? null : data.ratio, fut = data.future;
     const c = { r, fut, price: (x) => (x === null || x === undefined ? '—' : r ? futTick(fut, x * r).toFixed(2) : String(x)) };
     ui.slider.value = String(rp.i);
     ui.when.setText(`${data.date} ${f.minute} ET · ${tx('Spot')} ${c.price(f.spot)}`);
     const box = ui.frame;
     // keep the frame's height while it is rebuilt: an emptied frame shortens the page and the scroll jumps to the top
     box.style.minHeight = `${box.offsetHeight}px`;
-    window.requestAnimationFrame(() => window.requestAnimationFrame(() => { box.style.minHeight = ''; }));
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => { box.style.removeProperty('min-height'); }));
     box.empty();
     this.replayTimeline(box, data, ui);
     const card = vkCard(box, { label: `${tx('Dealer force')} · 0DTE`, cls: 'vk-tvb-forcecard' });
@@ -710,30 +732,16 @@ class TrueVisionView extends ItemView {
 
   /** Level | future | ETF | vs spot | strength, high to low, coloured by kind. */
   levelTable(parent, b, levels) {
-    if (isLiquid()) return this.ladder(parent, b, levels);
-    const table = parent.createDiv({ cls: 'tvj-scroll' }).createEl('table', { cls: 'tvj-table tvj-tv-table' });
-    const hr = table.createEl('thead').createEl('tr');
-    const cols = [['Level', ''], ...(b.ratio ? [[b.future, 'tvj-num']] : []), [b.ticker, 'tvj-num'], ['vs spot', 'tvj-num'], ['Strength', '']];
-    for (const [h, cls] of cols) hr.createEl('th', { text: h, cls });
-    const body = table.createEl('tbody');
-    for (const l of levels) {
-      const tr = body.createEl('tr', { cls: `tvj-tv-row is-${l.kind}` });
-      tr.createEl('td', { text: l.name, cls: 'tvj-tv-name' });
-      if (b.ratio) tr.createEl('td', { text: l.future != null ? Number(l.future).toFixed(2) : '—', cls: 'tvj-num tvj-tv-price' });
-      tr.createEl('td', { text: String(l.etf), cls: 'tvj-num' });
-      const vs = b.spot ? (l.etf / b.spot - 1) * 100 : null;
-      tr.createEl('td', { text: vs === null ? '' : `${vs >= 0 ? '+' : ''}${vs.toFixed(2)}%`, cls: `tvj-num ${vs >= 0 ? 'tvj-pos' : 'tvj-neg'}` });
-      tr.createEl('td', { text: '●'.repeat(l.strength || 0), cls: 'tvj-tv-strength', attr: { 'aria-label': `${l.strength || 0}` } });
-    }
+    return this.ladder(parent, b, levels);
   }
 
   /** Vision: the levels as a ladder, high to low, one rung per price, with the spot line between above and below. */
-  ladder(parent, b, levels) {
-    const rungs = tvLadder(levels, b), at = tvLadderSpotIndex(rungs), onFuture = !!b.ratio;
+  ladder(parent, b, levels, cut) {
+    const all = tvLadder(levels, b), rungs = cut ? cut(all) : all, at = tvLadderSpotIndex(rungs), onFuture = !!b.ratio;
     const signed = (n, d) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n).toFixed(d)}`;
     const shown = (r) => (onFuture && r.future !== null ? r.future.toFixed(2) : String(r.etf));
     const spotPrice = b.spot ? (onFuture ? futTick(b.future, b.spot * b.ratio).toFixed(2) : String(b.spot)) : '';
-    if (b.spot) {
+    if (b.spot && !cut) { // cut for a picture, the answer above already names the next ones
       // where price sits: the next level each way, with spot between them
       const near = parent.createDiv({ cls: 'vk-tv-near' });
       const cell = (label, r, cls) => {
@@ -752,6 +760,8 @@ class TrueVisionView extends ItemView {
       }
       cell('Next above', rungs.find((r) => r.nearest === 'up'), 'is-above');
     }
+    const side = (n) => { const r = rungs.find((x) => x.names.some((y) => y.name === n)); return r ? r.side : ''; };
+    if (!cut && side('Hau flip') && side('Zero gamma') && side('Hau flip') !== side('Zero gamma') && side('Hau flip') !== 'at' && side('Zero gamma') !== 'at') parent.createDiv({ cls: 'vk-note vk-tv-split', text: tx('Hau flip and zero gamma sit on opposite sides of price: the dealer line is a zone here, not one price.') });
     const box = parent.createDiv({ cls: 'vk-tv-ladder' });
     const spotLine = () => {
       if (!b.spot) return;
@@ -764,13 +774,14 @@ class TrueVisionView extends ItemView {
       if (i === at) spotLine();
       // out of today's reach: kept, but quiet and without its note
       const far = !!(b.spot && b.em) && !r.inEm && !r.nearest && Math.abs(r.etf - b.spot) > 2 * b.em;
-      const row = box.createDiv({ cls: `vk-tv-rung is-${r.kind}${r.nearest ? ' is-near' : ''}${r.inEm ? ' is-em' : ''}${far ? ' is-far' : ''}` });
+      const row = box.createDiv({ cls: `vk-tv-rung is-${r.kind}${r.nearest ? ' is-near' : ''}${r.inEm ? ' is-em' : ''}${far ? ' is-far' : ''}${r.layers > 1 ? ' is-stack' : ''}${r.weak ? ' is-weak' : ''}` });
       row.createSpan({ cls: 'vk-tv-dot', attr: { role: 'img', 'aria-label': `${tx('Strength')}: ${r.strength}`, style: `--s:${Math.min(4, r.strength)}` } });
       const price = row.createDiv({ cls: 'vk-tv-price' });
       price.createSpan({ cls: 'vk-tv-big', text: onFuture && r.future !== null ? r.future.toFixed(2) : String(r.etf) });
       if (onFuture) price.createSpan({ cls: 'vk-tv-etf', text: `${b.ticker} ${r.etf}` });
       const names = row.createDiv({ cls: 'vk-tv-names' });
       for (const n of r.names) names.createSpan({ cls: `vk-tv-chip is-${n.kind}`, text: n.name });
+      if (r.layers > 1) names.createSpan({ cls: 'vk-tv-chip is-stack', text: bt('{a} layers agree', { a: r.layers }) });
       const note = far ? '' : tvRungNote(r.names);
       if (note && !said.has(note)) names.createDiv({ cls: 'vk-note vk-tv-why', text: tx(note) });
       said.add(note);
@@ -781,6 +792,9 @@ class TrueVisionView extends ItemView {
       }
     });
     if (at === rungs.length) spotLine();
+    // a cut for a picture leaves rungs out: each one is still named
+    const cutOff = all.filter((r) => !rungs.includes(r)).map((r) => (onFuture && r.future !== null ? r.future.toFixed(2) : String(r.etf)));
+    if (cutOff.length) parent.createDiv({ cls: 'vk-note', text: bt('Not drawn here: {a}. All are under Every level.', { a: cutOff.join(', ') }) });
     if (b.em && b.spot) parent.createDiv({ cls: 'vk-tv-key', text: `${tx('Bright edge: inside the expected move')} ±${onFuture ? (b.em * b.ratio).toFixed(0) : b.em} · ${tx('A level is a place to watch, not a hard stop.')}` });
   }
 }

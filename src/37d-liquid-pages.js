@@ -1,4 +1,4 @@
-// ---------- Liquid's own pages: Analytics, Calendar, Accounts and Strategy, drawn new rather than restyled ----------
+// ---------- Analytics, Calendar, Accounts and Strategy ----------
 
 /** Trades grouped by `keyOf` (a key or a list of keys; a trade with two counts in both), each with its stats. */
 function groupStats(trades, keyOf) {
@@ -10,7 +10,7 @@ function groupStats(trades, keyOf) {
 /** The equity curve with how far below its last peak it sits after each trade: [{ total, under }]. */
 function underwaterCurve(trades) {
   let total = 0, peak = 0;
-  return [...trades].sort(byTime).map((t) => { total += netPnl(t); peak = Math.max(peak, total); return { total, under: total - peak }; });
+  return [...trades].sort(byTime).map((t) => { total = toCent(total + netPnl(t)); peak = Math.max(peak, total); return { total, under: toCent(total - peak) }; });
 }
 
 /** A month ("YYYY-MM") as weeks of seven days, Monday first, with each day's P&L and each week's total. */
@@ -26,12 +26,12 @@ function monthWeeks(month, trades) {
   for (let i = 0; i < cells.length; i += 7) {
     const days = cells.slice(i, i + 7).map((day) => (day ? { day, ...(daily.get(day) || { pnl: 0, trades: 0 }) } : null));
     const live = days.filter(Boolean);
-    weeks.push({ days, pnl: live.reduce((a, d) => a + d.pnl, 0), trades: live.reduce((a, d) => a + d.trades, 0) });
+    weeks.push({ days, pnl: toCent(sum(live.map((d) => d.pnl))), trades: live.reduce((a, d) => a + d.trades, 0) });
   }
   return weeks;
 }
 
-// the small parts every Liquid page is built from
+// the small parts every page is built from
 const lqTone = (n) => (n !== 0 && Math.abs(n) <= MONEY_FX.breakEven ? 'is-even' : n > 0 ? 'is-up' : n < 0 ? 'is-down' : ''); // break-even range from Style > Money
 /** A page button on the Vision Kit: 'mod-cta' in `cls` makes it the primary (one per page header), 'tvj-lq-btn-quiet' a quiet text button, anything else secondary. */
 function lqButton(parent, icon, label, run, cls, extra) {
@@ -40,7 +40,7 @@ function lqButton(parent, icon, label, run, cls, extra) {
   const rest = c.split(/\s+/).filter((x) => x && !/^(mod-cta|tvj-lq-btn-quiet|tvj-lq-eye)$/.test(x)).join(' ');
   return vkButton(parent, tx(label), run, { ...(extra || {}), kind, icon, cls: rest });
 }
-/** Hide P&L: the one switch every screen shares (the same as the eye in the tab bar of the other looks). */
+/** Hide P&L: the one switch every screen shares. */
 function lqEye(plugin, parent) {
   const hidden = !!plugin.settings.hideMoney;
   const b = lqButton(parent, hidden ? 'eye' : 'eye-off', hidden ? 'Show P&L' : 'Hide P&L', () => plugin.toggleHideMoney(), 'tvj-lq-btn-quiet tvj-lq-eye');
@@ -61,11 +61,21 @@ function lqCard(parent, label, i, cls) {
   if (label) el.createDiv({ cls: 'tvj-lq-home-eyebrow', text: tx(label) });
   return el;
 }
+/** Cards sit two to a row, wide ones alone: a card left with an empty half beside it takes the whole row. */
+function lqFillRows(grid) {
+  let half = null;
+  for (const el of [...grid.children, null]) {
+    if (el && !el.classList.contains('tvj-lq-an-wide')) { half = half ? null : el; continue; }
+    if (half) half.classList.add('tvj-an-alone');
+    half = null;
+  }
+}
 function lqEmpty(root, icon, title, text) {
   const empty = root.createDiv({ cls: 'tvj-card tvj-lq-empty' });
   setIcon(empty.createDiv({ cls: 'tvj-lq-empty-icon' }), icon);
   empty.createDiv({ cls: 'tvj-lq-empty-title', text: tx(title) });
   if (text) empty.createDiv({ cls: 'tvj-muted', text: tx(text) });
+  tlEmpty(empty);
 }
 /** Ranked glass bars: a name with its count and win rate, a bar as long as its P&L, and the P&L. */
 function lqBars(parent, rows, open, cash) {
@@ -100,6 +110,7 @@ function lqScope(view, parent, allTrades, groups) {
 
 // ----- Analytics -----
 DashboardView.prototype.renderLiquidAnalytics = function (root, allItems, groups) {
+  if (typeof renderVibeAnalytics === 'function' && renderVibeAnalytics(this, root, allItems, groups)) return;
   const allTrades = allItems.map((x) => x.trade);
   const picked = new Set(filterScope(filterPeriod(allTrades, this.period), this.accountScope, groups));
   const trades = allTrades.filter((t) => picked.has(t));
@@ -124,7 +135,14 @@ function lqCalGrid(view, parent, month, trades, cash, unit) {
   const byDay = new Map();
   for (const t of trades) { if (!String(t.date).startsWith(month)) continue; const l = byDay.get(t.date); if (l) l.push(t); else byDay.set(t.date, [t]); }
   const rOf = (list) => list.reduce((a, t) => a + (rMultiple(t) || 0), 0);
-  const show = (list, pnl) => (U === 'R' ? `${rOf(list) >= 0 ? '+' : '−'}${Math.abs(rOf(list)).toFixed(1)}R` : U === '%' ? `${Math.round((list.filter((t) => netPnl(t) > 0).length / Math.max(1, list.length)) * 100)}%` : cash(pnl));
+  const show = (list, pnl) => (U === 'R' ? `${rOf(list) >= 0 ? '+' : '−'}${Math.abs(rOf(list)).toFixed(1)}R` : U === '%' ? `${Math.round(computeStats(list).winRate)}%` : cash(pnl));
+  // money comes in full and in short (+$613.1k); the narrow calendar shows the short one, hidden money stays hidden
+  const put = (el, list, pnl) => {
+    const full = show(list, pnl);
+    if (U === 'R' || U === '%' || !/\d/.test(full)) { el.setText(full); return; }
+    el.createSpan({ cls: 'tvj-cal-full', text: full });
+    el.createSpan({ cls: 'tvj-cal-short', text: vcDayFigure({ pnl }, false).replace('+', '') });
+  };
   // the grid: seven days and the week's total
   const today = isoDay(new Date());
   const weeks = monthWeeks(month, trades);
@@ -140,7 +158,7 @@ function lqCalGrid(view, parent, month, trades, cash, unit) {
       const cell = cal.createDiv({ cls: `tvj-lq-cal-cell ${d.trades ? lqTone(d.pnl) || 'is-flat' : ''}${d.day === today ? ' is-today' : ''}${d.day > today ? ' is-ahead' : ''}`, attr: { style: `--i:${i};--a:${(0.12 + (Math.abs(d.pnl) / most) * 0.45).toFixed(2)}`, tabindex: '0', role: 'button', 'aria-label': `${d.day}${d.trades ? ` · ${cash(d.pnl)}` : ''}` } });
       cell.createDiv({ cls: 'tvj-lq-cal-date', text: String(Number(d.day.slice(8))) });
       if (d.trades) {
-        cell.createDiv({ cls: 'tvj-lq-cal-pnl tvj-lq-money', text: show(byDay.get(d.day) || [], d.pnl) });
+        put(cell.createDiv({ cls: 'tvj-lq-cal-pnl tvj-lq-money' }), byDay.get(d.day) || [], d.pnl);
         cell.createDiv({ cls: 'tvj-lq-cal-n', text: `${d.trades} ${tx(d.trades === 1 ? 'trade' : 'trades')}` });
       }
       const openDay = () => new DayReviewModal(view.app, view.plugin, d.day, view.accountScope).open();
@@ -148,7 +166,8 @@ function lqCalGrid(view, parent, month, trades, cash, unit) {
       cell.addEventListener('keydown', (e) => { if (e.key === 'Enter') openDay(); });
     }
     const wk = cal.createDiv({ cls: `tvj-lq-cal-week ${w.trades ? lqTone(w.pnl) : ''}` });
-    wk.createDiv({ cls: 'tvj-lq-cal-pnl tvj-lq-money', text: w.trades ? show(trades.filter((t) => w.days.some((d) => d && d.day === t.date)), w.pnl) : '—' });
+    const wkPnl = wk.createDiv({ cls: 'tvj-lq-cal-pnl tvj-lq-money' });
+    if (w.trades) put(wkPnl, trades.filter((t) => w.days.some((d) => d && d.day === t.date)), w.pnl); else wkPnl.setText('—');
     if (w.trades) wk.createDiv({ cls: 'tvj-lq-cal-n', text: `${w.trades} ${tx(w.trades === 1 ? 'trade' : 'trades')}` });
   }
 }
@@ -157,7 +176,6 @@ function lqCalGrid(view, parent, month, trades, cash, unit) {
 DashboardView.prototype.renderLiquidCalendar = function (root, allItems, groups) {
   const allTrades = allItems.map((x) => x.trade);
   const trades = filterScope(allTrades, this.accountScope, groups);
-  const hidden = !!this.plugin.settings.hideMoney;
   const cash = (n) => money(Math.round(n)); // Hide P&L blurs these (.tvj-lq-money)
   const months = [...new Set(trades.map((t) => String(t.date).slice(0, 7)))].sort();
   if (!this.calMonth) this.calMonth = months.length ? months[months.length - 1] : isoDay(new Date()).slice(0, 7);
@@ -177,12 +195,13 @@ DashboardView.prototype.renderLiquidCalendar = function (root, allItems, groups)
   const sum = root.createDiv({ cls: 'tvj-lq-home-hero tvj-lq-cal-hero' });
   const sw = sum.createDiv({ cls: 'tvj-lq-home-hero-words' });
   sw.createDiv({ cls: 'tvj-lq-home-eyebrow', text: tx('This month') });
-  sw.createDiv({ cls: `tvj-lq-home-total ${lqTone(ms.net)} tvj-lq-money`, text: cash(ms.net) });
+  vibeFitFigure(sw.createDiv({ cls: `tvj-lq-home-total ${lqTone(ms.net)} tvj-lq-money`, text: cash(ms.net) }));
   const days = [...dailyResults(inMonth)];
   const chips = sw.createDiv({ cls: 'tvj-lq-home-chips' });
   chips.createSpan({ cls: 'tvj-lq-home-chip', text: `${days.length} ${tx(days.length === 1 ? 'day traded' : 'days traded')}` });
-  chips.createSpan({ cls: 'tvj-lq-home-chip is-up', text: `${days.filter(([, d]) => d.pnl > 0).length} ${tx('green')}` });
-  chips.createSpan({ cls: 'tvj-lq-home-chip is-down', text: `${days.filter(([, d]) => d.pnl < 0).length} ${tx('red')}` });
+  const won = days.filter(([, d]) => vcOutcome(d.pnl) === 'win').length, lost = days.filter(([, d]) => vcOutcome(d.pnl) === 'loss').length;
+  chips.createSpan({ cls: 'tvj-lq-home-chip is-up', text: `${won} ${tx(won === 1 ? 'winning day' : 'winning days')}` });
+  chips.createSpan({ cls: 'tvj-lq-home-chip is-down', text: `${lost} ${tx(lost === 1 ? 'losing day' : 'losing days')}` });
   if (days.length) {
     const best = days.reduce((a, b) => (b[1].pnl > a[1].pnl ? b : a));
     const worst = days.reduce((a, b) => (b[1].pnl < a[1].pnl ? b : a));
@@ -196,6 +215,7 @@ DashboardView.prototype.renderLiquidCalendar = function (root, allItems, groups)
 // ----- Accounts -----
 AccountsView.prototype.renderLiquid = function (root) {
   if (this.tab === 'tracker') { this.renderLiquidTracker(root); return; }
+  if (typeof renderVibeAccounts === 'function' && renderVibeAccounts(this, root)) return;
   const settings = this.plugin.settings;
   const info = settings.accountInfo || {};
   const trades = this.plugin.getTrades().map((x) => x.trade);
@@ -205,7 +225,7 @@ AccountsView.prototype.renderLiquid = function (root) {
     const ch = challengeStatus(a, trades, info);
     const funded = isFundedAccount(a, info);
     const state = st.blown ? 'breached' : st.passed ? 'passed' : funded && ch && ch.payout && ch.payout.eligible ? 'payout' : !funded && ch && ch.ready ? 'ready' : 'active';
-    const bal = ch ? { balance: ch.balance, net: ch.net } : accountBalance(a, trades, info, settings.payouts);
+    const bal = accountFigures(a, trades, info, settings.payouts, ch);
     return { a, st, ch, state, funded, bal, group: groupOf(settings.groups, a) };
   });
   const open = rows.filter((r) => r.state !== 'passed' && r.state !== 'breached');
@@ -222,7 +242,7 @@ AccountsView.prototype.renderLiquid = function (root) {
   const hero = root.createDiv({ cls: 'tvj-lq-home-hero' });
   const hw = hero.createDiv({ cls: 'tvj-lq-home-hero-words' });
   hw.createDiv({ cls: 'tvj-lq-home-eyebrow', text: tx('Open balance') });
-  hw.createDiv({ cls: 'tvj-lq-home-total', text: money(Math.round(balance)) });
+  vibeFitFigure(hw.createDiv({ cls: 'tvj-lq-home-total', text: money(Math.round(balance)) }));
   const chips = hw.createDiv({ cls: 'tvj-lq-home-chips' });
   chips.createSpan({ cls: `tvj-lq-home-chip ${lqTone(net)}`, text: `${net > 0 ? '+' : ''}${money(Math.round(net))} ${tx('P&L')}` });
   if (paid.length) chips.createSpan({ cls: 'tvj-lq-home-chip is-up', text: `${money(Math.round(paid.reduce((a, p) => a + payoutReceived(p), 0)))} ${tx('paid out')}` });
@@ -236,8 +256,10 @@ AccountsView.prototype.renderLiquid = function (root) {
   const closed = rows.length - open.length;
   const choices = [['', 'Open'], ...groupList.map((g) => [`group:${g.name}`, g.name]), ...(closed ? [['closed', `${tx('Closed')} · ${closed}`]] : [])];
   if (!choices.some(([k]) => k === (this.lqWhich || ''))) this.lqWhich = '';
+  if (this.lqWhich === undefined || this.lqWhich === null) this.lqWhich = !open.length && closed ? 'closed' : '';
   vkTabs(root, choices.map(([key, label]) => [key, key.startsWith('group:') || key === 'closed' ? label : tx(label)]), this.lqWhich || '', (key) => smoothly(() => { this.lqWhich = key; this.render(); }, 'tab'), { cls: 'vk-acc-which' });
   const which = this.lqWhich || '';
+  // every account is finished: the page starts on them, not on an empty Open list (Open is still one press away)
   rows = which === 'closed' ? rows.filter((r) => !open.includes(r)) : which ? open.filter((r) => r.group === which.slice(6)) : open;
   const order = { payout: 0, ready: 0, active: 1, passed: 2, breached: 3 };
   rows.sort((p, q) => order[p.state] - order[q.state] || p.a.localeCompare(q.a));
@@ -247,7 +269,7 @@ AccountsView.prototype.renderLiquid = function (root) {
   rows.forEach((r, i) => this.lqAccountCard(grid, r, i));
 };
 
-AccountsView.prototype.lqAccountCard = function (grid, { a, ch, state, funded, bal, group }, i) {
+AccountsView.prototype.lqAccountCard = function (grid, { a, st, ch, state, funded, bal, group }, i) {
   const label = { payout: 'Payout ready', ready: 'Ready to advance', active: 'Active', passed: 'Passed', breached: 'Breached' }[state];
   const body = vkCard(grid, {
     label: [group, tx(funded ? 'Funded' : ch ? 'Challenge' : 'Account')].filter(Boolean).join(' · '),
@@ -258,6 +280,7 @@ AccountsView.prototype.lqAccountCard = function (grid, { a, ch, state, funded, b
   const card = body.vkCard;
   body.createDiv({ cls: 'vk-acct-name', text: a });
   if (bal) vkFigure(body, money(Math.round(bal.balance)), `${bal.net > 0 ? '+' : ''}${money(Math.round(bal.net))} ${tx('P&L')}`, { size: 'l', tone: bal.net > 0 ? 'gain' : bal.net < 0 ? 'lose' : '' });
+  for (const hint of ruleHints((this.plugin.settings.accountInfo || {})[a], ch, state, st)) body.createDiv({ cls: 'vk-acct-also', text: hint });
   if (ch) {
     // fail below / start / target on one track; a funded account has no target, so its far end mirrors the drawdown floor
     const low = Number.isFinite(ch.line) ? ch.line : ch.start;
@@ -287,11 +310,11 @@ AccountsView.prototype.lqAccountCard = function (grid, { a, ch, state, funded, b
     if (ch.minDays) rows.push([tx('Days'), `${ch.daysTraded}/${ch.minDays}`, '', ch.daysOk ? 'gain' : '']);
     if (ch.consistencyLimit) rows.push([tx('Best day'), `${Math.round(ch.consistencyShare || 0)}%`, '', ch.consistencyOk ? '' : 'lose']);
     if (rows.length) vkRows(body, rows);
-    if (funded && ch.payout && ch.payout.eligible) vkChip(body, `${tx('Payout')} · ${tx('up to')} ${money(Math.round(ch.payout.max))}`, 'gain');
+    if (funded && ch.payout && ch.payout.eligible) vkChip(body, ch.payout.capUnlisted ? tx('Payout ready') : `${tx('Payout')} · ${tx('up to')} ${money(Math.round(ch.payout.max))}`, 'gain');
     else if (funded && ch.payout && !next) vkChip(body, `${tx('Payout')} · ${tx('Not yet')}`, '');
     // no rule on file for this plan: say so rather than guess a threshold
     if (funded && !ch.payout && state !== 'breached') body.createDiv({ cls: 'vk-acct-also', text: tx('Payout rules for this plan are not in Vision, so no payout bar.') });
-    if (ch.breachedOn && ch.reason) body.createDiv({ cls: 'vk-acct-note is-lose', text: `${ch.breachedOn} · ${ch.reason}` });
+    if (state === 'breached' && ch.breachedOn && ch.reason) body.createDiv({ cls: 'vk-acct-note is-lose', text: `${ch.breachedOn} · ${ch.reason}` });
   } else {
     body.createDiv({ cls: 'vk-acct-note', text: tx('No challenge rules yet.') });
   }
@@ -417,9 +440,10 @@ LogicView.prototype.renderLiquid = async function (root, files, file) {
   pick('builtin:win', tx('Review questions — winning trade'), 'circle-help');
 
   const editable = !!file;
-  const roots = editable ? parseOutline(await this.app.vault.cachedRead(file))
+  const stood = editable && { text: await this.app.vault.read(file) }; // an edit that comes in while this is on screen is not written over
+  const roots = editable ? parseOutline(this.plugin.keptText(`tree:${file.path}`) || stood.text)
     : reviewTree(this.current === 'builtin:win' ? WIN_REVIEW : LOSS_REVIEW, this.current === 'builtin:win' ? 'Winning trade' : 'Losing trade');
-  const save = async () => { await this.app.vault.modify(file, outlineToMarkdown(roots)); this.render(); };
+  const save = async () => { const text = outlineToMarkdown(roots); await this.plugin.saveTree(file, text, stood); this.render(); };
   const sheet = body.createDiv({ cls: 'tvj-lq-home-card tvj-lq-flow' });
   const head = sheet.createDiv({ cls: 'tvj-lq-flow-head' });
   head.createDiv({ cls: 'tvj-lq-flow-title', text: file ? file.basename : rail.querySelector('.is-active span:last-child')?.textContent || '' });
@@ -508,7 +532,7 @@ DashboardView.prototype.renderLiquidSimulation = function (root, allItems, group
   const hero = root.createDiv({ cls: 'tvj-lq-home-hero tvj-lq-sim-hero' });
   const hw = hero.createDiv({ cls: 'tvj-lq-home-hero-words' });
   hw.createDiv({ cls: 'tvj-lq-home-eyebrow', text: `${tx('Typical result after')} ${this.simTrades} ${tx('trades')}` });
-  hw.createDiv({ cls: `tvj-lq-home-total ${lqTone(p.final.p50)}`, text: m(p.final.p50) });
+  vibeFitFigure(hw.createDiv({ cls: `tvj-lq-home-total ${lqTone(p.final.p50)}`, text: m(p.final.p50) }));
   const chips = hw.createDiv({ cls: 'tvj-lq-home-chips' });
   chips.createSpan({ cls: `tvj-lq-home-chip ${lqTone(p.final.p10)}`, text: `${tx('Bad case')} ${m(p.final.p10)}` });
   chips.createSpan({ cls: `tvj-lq-home-chip ${lqTone(p.final.p90)}`, text: `${tx('Good case')} ${m(p.final.p90)}` });
@@ -560,6 +584,7 @@ AccountsView.prototype.renderLiquidTracker = function (root) {
   this.lqTabs(right);
   const scope = right.createDiv({ cls: 'tvj-lq-home-scope' });
   plugin.periodSelect(scope, [...costs, ...payouts], this.trackerPeriod, (v) => { this.trackerPeriod = v; this.render(); });
+  lqButton(right, 'banknote', 'Payout', () => new PayoutModal(this.app, plugin, null, () => rerender(this)).open());
   lqButton(right, 'plus', 'Cost', () => new CostModal(this.app, plugin, null, () => rerender(this)).open(), 'mod-cta');
   if (!shownCosts.length && !shownPayouts.length) {
     lqEmpty(root, 'receipt', costs.length || payouts.length ? 'No costs or payouts in this period.' : 'No costs yet', costs.length || payouts.length ? null : 'Add what each evaluation cost, plus activation fees and resets, and this shows what you spent, what the payouts brought back and your ROI.');
@@ -571,7 +596,7 @@ AccountsView.prototype.renderLiquidTracker = function (root) {
   const hero = root.createDiv({ cls: 'tvj-lq-home-hero tvj-lq-trk-hero' });
   const hw = hero.createDiv({ cls: 'tvj-lq-home-hero-words' });
   hw.createDiv({ cls: 'tvj-lq-home-eyebrow', text: tx('Net') });
-  hw.createDiv({ cls: `tvj-lq-home-total ${lqTone(t.net)}`, text: signedMoney(t.net) });
+  vibeFitFigure(hw.createDiv({ cls: `tvj-lq-home-total ${lqTone(t.net)}`, text: signedMoney(t.net) }));
   const chips = hw.createDiv({ cls: 'tvj-lq-home-chips' });
   chips.createSpan({ cls: 'tvj-lq-home-chip is-down', text: `${tx('Spent')} ${cents(t.spent)}` });
   chips.createSpan({ cls: 'tvj-lq-home-chip is-up', text: `${tx('Received')} ${cents(t.received)}` });
@@ -619,7 +644,7 @@ AccountsView.prototype.renderLiquidTracker = function (root) {
     setIcon(row.createSpan({ cls: 'tvj-lq-trk-icon' }), cost ? 'receipt' : 'banknote');
     const words = row.createDiv({ cls: 'tvj-lq-trk-words' });
     words.createDiv({ cls: 'tvj-lq-trk-what', text: cost ? tx(COST_KINDS[x.kind] || COST_KINDS.other) : tx('Payout') });
-    words.createDiv({ cls: 'tvj-lq-home-sub', text: [x.date, x.account, cost ? x.note : ''].filter(Boolean).join(' · ') });
+    words.createDiv({ cls: 'tvj-lq-home-sub', text: [x.date, cost ? '' : x.firm, x.account, x.note].filter(Boolean).join(' · ') });
     row.createDiv({ cls: `tvj-lq-trk-amount ${cost ? 'is-down' : 'is-up'}`, text: cost ? cents(-(Number(x.amount) || 0)) : `+${cents(payoutReceived(x))}` });
     if (!cost) {
       // the payout's certificate again, any time (the row itself still opens the account)
@@ -628,7 +653,7 @@ AccountsView.prototype.renderLiquidTracker = function (root) {
       cert.addEventListener('click', (e) => { e.stopPropagation(); new CertificateModal(this.app, plugin, x).open(); });
       cert.addEventListener('keydown', (e) => e.stopPropagation());
     }
-    const go = cost ? () => new CostModal(this.app, plugin, x, () => rerender(this)).open() : x.account ? () => new AccountOverviewModal(this.app, plugin, x.account).open() : null;
+    const go = cost ? () => new CostModal(this.app, plugin, x, () => rerender(this)).open() : x.account && !x.firm && !x.note ? () => new AccountOverviewModal(this.app, plugin, x.account).open() : () => new PayoutModal(this.app, plugin, x, () => rerender(this)).open();
     if (go) {
       row.addEventListener('click', go);
       row.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });

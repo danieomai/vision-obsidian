@@ -22,6 +22,10 @@ const PLAN_PRICES = {
       } },
     },
     'Tradeify': {
+      // the consistency options are priced apart from the standard Select; their prices are not checked yet (no sizes: no price)
+      'Select Flex · 30% Consistency': { per: 'once', sizes: {} },
+      'Select Daily · 30% Consistency': { per: 'once', sizes: {} },
+      'Select Daily · 50% Consistency': { per: 'once', sizes: {} },
       'Growth': { per: 'once', sizes: { 25000: 99, 50000: 145, 100000: 255, 150000: 369 } },
       'Select Flex': { per: 'once', sizes: { 25000: 109, 50000: 165, 100000: 265, 150000: 369 } },
       'Select Daily': { per: 'once', sizes: { 25000: 109, 50000: 165, 100000: 265, 150000: 369 } },
@@ -65,6 +69,9 @@ const PLAN_PRICES = {
     'Phidias Propfirm': { 'Express to Live': { per: 'once', checked: '2026-12-04', sizes: { 25000: 277 } } },
     'FFN': { 'Steady (Rithmic)': { per: 'once', sizes: { 50000: 229 } } },
     'MyFundedFutures': {
+      // priced apart from the plan they vary; not checked yet (no sizes: no price)
+      'Pro · One Day': { per: 'once', sizes: {} },
+      'Rapid EOD · Soft DLL': { per: 'once', sizes: {} },
       'Builder': { per: 'once', sizes: { 25000: 105, 50000: 153, 100000: 282, 150000: 398 } },
       'Pro': { per: 'once', sizes: { 50000: 265, 100000: 401, 150000: 557 } },
       'Rapid': { per: 'once', sizes: { 25000: 145, 50000: 209, 100000: 356, 150000: 463 } },
@@ -86,7 +93,7 @@ const PLAN_PRICES = {
     // lists the 200K at $999.99, the page at $1,099.99: the page is used), FundingPips' 2-Step pages (their own price
     // data), FXIFY's 2-Phase Pro page and The5ers' futures page ($59, refunded on the third payout).
     'FundedNext': { 'Stellar 2-Step': { per: 'once', sizes: { 6000: 59.99, 15000: 119.99, 25000: 199.99, 50000: 299.99, 100000: 549.99, 200000: 1099.99 } } },
-    'The5ers Futures': { 'Futures': { per: 'once', sizes: { 25000: 59 } } },
+    'The5ers Futures': { 'DayTrade': { per: 'once', sizes: { 25000: 59 } } },
   },
 };
 

@@ -2,10 +2,9 @@
 
 /** The palette's actions: [{ id, label, hint, run }]. Screens first, then doing things; the session action follows the day's phase. */
 function paletteActions(plugin) {
-  const s = plugin.settings, today = isoDay(new Date());
-  const out = navScreens(true).map(([type, label]) => ({ id: `screen-${type}`, label: tx(label), hint: tx('Screen'), run: () => plugin.openScreen(type) }));
+  const s = plugin.settings, { day: today, win } = sessionNow(plugin);
+  const out = navScreens().map(([type, label]) => ({ id: `screen-${type}`, label: tx(label), hint: tx('Screen'), run: () => plugin.openScreen(type) }));
   out.splice(3, 0, { id: 'screen-calendar', label: tx('Calendar'), hint: tx('Screen'), run: () => plugin.openDashboardTab('calendar') }); // after Analytics
-  const win = sessionPhase({ endedByHand: s.sessionEnded === today, startedByHand: s.sessionStarted === today, start: s.sessionStart, end: s.sessionEnd });
   const note = async (text) => { addSessionLog(s, today, 'phase', tx(text)); await plugin.saveData(s); plugin.refreshViews(); refreshVisionHud(plugin); };
   out.push({ id: 'new-trade', label: tx('New trade'), hint: tx('Do'), run: () => new NewTradeModal(plugin.app, plugin).open() });
   out.push({ id: 'share-trade', label: tx('Share trade'), hint: tx('Do'), run: () => shareTradeNow(plugin) });
@@ -17,7 +16,7 @@ function paletteActions(plugin) {
   if (win.phase === 'prepare') out.push({ id: 'session-start', label: tx('Start session'), hint: tx('Session'), run: async () => { s.sessionStarted = today; await note('Session started'); } });
   if (win.phase !== 'ended') out.push({ id: 'session-end', label: tx('End session'), hint: tx('Session'), run: async () => { s.sessionEnded = today; await note('Session ended'); } });
   else if (s.sessionEnded === today) out.push({ id: 'session-reopen', label: tx('Reopen'), hint: tx('Session'), run: async () => { s.sessionEnded = ''; await note('Session reopened'); } });
-  if (win.phase === 'live') out.push({ id: 'gate', label: tx('Trade Gate'), hint: tx('Session'), run: async () => { s.glanceTab = 'session'; await plugin.saveData(s); await plugin.openTodayPanel(); plugin.refreshViews(); } });
+  if (win.phase === 'live') out.push({ id: 'gate', label: tx('Trade Gate'), hint: tx('Session'), run: async () => { await plugin.openTodayPanel(); plugin.refreshViews(); } });
   // the music: the keys work on whatever plays; Play / Pause also when the last song waits to be resumed
   if (plugin.nowPlaying || s.musicLast) out.push({ id: 'music-toggle', label: tx('Play or pause the music'), hint: tx('Music'), run: () => plugin.toggleMusic() });
   out.push({ id: 'music-next', label: tx('Next song'), hint: tx('Music'), run: () => plugin.stepMusic(1) });

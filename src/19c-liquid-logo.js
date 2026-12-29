@@ -1,5 +1,5 @@
 
-// ---------- the True Journal mark for the Liquid look ----------
+// ---------- the Vision mark ----------
 //
 // An original, abstract mark: two drops of liquid pulling into one, a large one low and a small one rising off it,
 // with a glossy light on each. No letters. It takes the look's accent, so it sits right on every theme.

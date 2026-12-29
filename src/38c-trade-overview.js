@@ -1,65 +1,5 @@
 // ---------- the trade overview: a small card at the top of a trade note, in place of its long list of properties ----------
 
-/** Draws a trade's overview into `el`, in True Journal's own style: one line with the side pill, symbol, account and
- *  the net P&L; one line with the day and time; one line with the trade itself (entry → exit, size, exits, held, R);
- *  the setups and mistakes as chips; and small Edit / Review / Properties actions (`on` gives them). */
-function renderTradeOverview(el, trade, on = {}) {
-  const t = trade, vi = LANG === 'vi';
-  el.empty();
-  el.addClass('tvj-trade-overview');
-  const net = netPnl(t);
-  // 1. side · symbol · account ............ P&L
-  const top = el.createDiv({ cls: 'tvj-to-top' });
-  const who = top.createDiv({ cls: 'tvj-to-who' });
-  // "NQ long": the symbol, then its direction as the accent word, in the side's colour
-  who.createSpan({ cls: 'tvj-to-symbol', text: t.symbol });
-  who.createEl('em', { cls: `tvj-accent-word tvj-to-side ${t.direction === 'short' ? 'is-short' : 'is-long'}`, text: tx(t.direction === 'short' ? 'short' : 'long') });
-  if (t.account) who.createSpan({ cls: 'tvj-to-account', text: t.account });
-  if (!isCounted(t)) who.createSpan({ cls: `tvj-kind is-${t.kind}`, text: tx(TRADE_KINDS[t.kind]), attr: { title: tx('Not counted in your P&L or accounts') } });
-  const pnl = top.createDiv({ cls: `tvj-to-pnl ${net < 0 ? 'tvj-neg' : 'tvj-pos'}` });
-  const parts = cents(net).split('.');
-  pnl.createSpan({ text: `${net > 0 ? '+' : ''}${parts[0]}` });
-  if (parts[1]) pnl.createSpan({ cls: 'tvj-to-cents', text: `.${parts[1]}` });
-  // 2. when
-  const d = dayAt(t.date);
-  el.createDiv({ cls: 'tvj-to-when', text: [d.toLocaleDateString(vi ? 'vi-VN' : 'en-US', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }), t.time, `${vi ? 'Tuần' : 'Week'} ${isoWeek(t.date)}`].join(' · ') });
-  // 3. the trade in one line
-  const price = (v) => tickPrice(v, t);
-  const line = el.createDiv({ cls: 'tvj-to-line' });
-  const bit = (text, cls = '') => line.createSpan({ cls: `tvj-to-bit ${cls}`.trim(), text });
-  if (t.pnlOnly) bit(tx('P&L entered directly'));
-  else {
-    bit(`${price(t.entry)} → ${price(t.exit)}`, 'is-strong');
-    bit(t.market === 'cfd' ? sizeText(t) : `${t.qty} ${vi ? 'hợp đồng' : t.qty === 1 ? 'contract' : 'contracts'}`);
-    if ((t.entries || []).length > 1) bit(vi ? `${t.entries.length} lần vào` : `${t.entries.length} entries`);
-    if ((t.exits || []).length > 1) {
-      const x = bit(vi ? `${t.exits.length} lần thoát` : `${t.exits.length} exits`, 'has-tip');
-      x.setAttribute('title', t.exits.join('\n'));
-    }
-    if (t.duration > 0) bit(`${vi ? 'giữ' : 'held'} ${shortDuration(t.duration)}`);
-    const r = rMultiple(t);
-    if (r !== null) bit(rLabel(r), r < 0 ? 'tvj-neg' : 'tvj-pos');
-  }
-  // 4. setups and mistakes
-  const tags = [...(t.setups || []).map((s) => [s, '']), ...(t.mistakes || []).map((m) => [m, 'is-mistake'])];
-  if (tags.length) {
-    const chips = el.createDiv({ cls: 'tvj-to-chips' });
-    for (const [name, cls] of tags) chips.createSpan({ cls: `tvj-to-chip ${cls}`.trim(), text: name });
-  }
-  // 5. state and actions
-  const foot = el.createDiv({ cls: 'tvj-to-foot' });
-  foot.createSpan({ cls: `tvj-to-state ${t.reviewed ? 'is-done' : ''}`.trim(), text: tx(t.reviewed ? 'Reviewed' : 'Not reviewed yet') });
-  const act = (label, run, cls = '') => {
-    if (!run) return;
-    const b = foot.createEl('button', { cls: `tvj-to-link ${cls}`.trim(), text: tx(label) });
-    b.addEventListener('click', run);
-  };
-  if (!t.reviewed) act('Review', on.review, 'is-main');
-  act('Edit', on.edit);
-  act(on.propertiesShown ? 'Hide properties' : 'Properties', on.properties);
-  return el;
-}
-
 /** Vision's editorial trade overview at the top of a trade note (and inside the Journal slide-over sheet):
  *  quiet monochrome hairlines, single Net P&L readout, 4-column spec strip, underline Stats / Executions tabs,
  *  and inline × buttons on tags to remove them straight from the trade note. */
@@ -80,7 +20,7 @@ function renderLiquidTradeOverview(el, trade, on = {}) {
   if (t.grade) who.createSpan({ cls: 'tvj-lq-to-grade', text: t.grade });
   if (t.account) who.createSpan({ cls: 'tvj-lq-to-meta tvj-lq-to-account', text: t.account });
   const kindOf = tradeKind(t);
-  if (kindOf && chipsOn(settingsNow(), 'type')) who.createSpan({ cls: 'tvj-lq-to-meta tvj-lq-to-kind', text: tx(TRADE_TYPES[kindOf]) });
+  if (kindOf && chipsOn(on.settings || {}, 'type')) who.createSpan({ cls: 'tvj-lq-to-meta tvj-lq-to-kind', text: tx(TRADE_TYPES[kindOf]) });
   if (!isCounted(t)) who.createSpan({ cls: `tvj-kind is-${t.kind}`, text: tx(TRADE_KINDS[t.kind]) });
 
   const sub = idBlock.createDiv({ cls: 'tvj-lq-to-sub' });
@@ -207,7 +147,7 @@ function renderLiquidTradeOverview(el, trade, on = {}) {
     group('Confluences', t.confluences, 'confluences');
     group('Confirmations', t.confirmations, 'confirmations');
     group('Bonus', t.bonus, 'bonus');
-    if (chipsOn(settingsNow(), 'target')) group('Liquidity target', t.targets, 'targets');
+    if (chipsOn(on.settings || {}, 'target')) group('Liquidity target', t.targets, 'targets');
     group('Mistakes', t.mistakes, 'mistakes', 'is-bad');
     group('Tags', t.tags, 'tags');
     if ((t.feelings || []).length) {
@@ -243,9 +183,9 @@ function renderLiquidTradeOverview(el, trade, on = {}) {
   const show = (which) => {
     for (const b of tabs.children) { const onIt = b.dataset.tab === which; b.toggleClass('is-active', onIt); b.setAttribute('aria-selected', String(onIt)); }
     body.empty();
-    if (which === 'executions') executions(); else stats();
+    if (which === 'executions') executions(); else if (which === 'flow') renderTradeFlow(body, t, on.flow); else stats();
   };
-  for (const [key, text] of [['stats', 'Stats'], ['executions', 'Executions']]) {
+  for (const [key, text] of [['stats', 'Stats'], ['executions', 'Executions'], ...(on.flow ? [['flow', 'Flow']] : [])]) {
     const b = tabs.createEl('button', { cls: 'tvj-lq-to-tab', text: tx(text), attr: { type: 'button', role: 'tab' } });
     b.dataset.tab = key;
     b.addEventListener('click', () => show(key));

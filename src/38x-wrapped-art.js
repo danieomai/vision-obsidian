@@ -48,16 +48,16 @@ function wrappedSizeLine(net, hidden) {
 
 /** The text and names of the picture cards for one month. A card whose fact does not exist (no winning trade, no loss) is left out.
  *  `val(net, trades)` writes an amount (or R when amounts are hidden). */
-function wrappedArtCards({ month, days, blocks, monthName, val, short, hidden = false }) {
+function wrappedArtCards({ month, days: dayRows, blocks, monthName, val, short, hidden = false }) {
+  const days = dayRows.map((d) => ({ ...d, net: Math.round(d.net * 100) / 100 || 0 })); // to the cent: a day that broke even is 0
   const list = [...month].sort(byTime);
   const nets = list.map(netPnl);
-  const total = nets.reduce((a, b) => a + b, 0);
-  const wins = nets.filter((x) => x > 0).length;
-  const green = days.filter((d) => d.net > 0).length, red = days.filter((d) => d.net < 0).length;
+  const total = toCent(sum(nets));
+  const won = nets.filter((x) => vcOutcome(x) === 'win'), lost = nets.filter((x) => vcOutcome(x) === 'loss'), wins = won.length;
+  const green = days.filter((d) => vcOutcome(d.net) === 'win').length, red = days.filter((d) => vcOutcome(d.net) === 'loss').length;
   const bestIdx = nets.indexOf(Math.max(...nets));
   const bestDay = days.reduce((a, b) => (b.net > a.net ? b : a));
-  const grossWin = nets.filter((x) => x > 0).reduce((a, b) => a + b, 0);
-  const grossLoss = -nets.filter((x) => x < 0).reduce((a, b) => a + b, 0);
+  const grossWin = sum(won), grossLoss = -sum(lost);
   let run = 0, peak = 0, peakAt = 0;
   nets.forEach((x, i) => { run += x; if (run > peak) { peak = run; peakAt = i + 1; } });
   const atHigh = total > 0 && total >= peak - 1e-9;
@@ -69,10 +69,10 @@ function wrappedArtCards({ month, days, blocks, monthName, val, short, hidden = 
     total >= 0 ? wrSay(`In ${monthName} you made`, `Trong ${monthName} bạn lãi`) : wrSay(`In ${monthName} you finished at`, `Trong ${monthName} bạn kết thúc ở`),
     val(total, list), wrappedTotalLine(total, hidden));
   add('calendar', wrSay('Calendar', 'Lịch'), wrSay(`In ${monthName} you had`, `Trong ${monthName} bạn có`),
-    wrSay(`${green} green ${pl(green, 'day', 'days')}.`, `${green} ngày xanh.`),
-    !red && green ? wrSay('Not one red day. Rare air.', 'Không một ngày đỏ. Hiếm lắm.')
-      : !green ? wrSay(`${red} red. Rough, and you kept the record.`, `${red} ngày đỏ. Khó, nhưng bạn vẫn ghi lại.`)
-        : green > red ? wrSay(`${red} red. Green led the month.`, `${red} ngày đỏ. Màu xanh dẫn trước.`) : wrSay(`${red} red. Darker means bigger.`, `${red} ngày đỏ. Càng đậm, càng lớn.`));
+    !green && !red ? wrSay(`${days.length} flat ${pl(days.length, 'day', 'days')}.`, `${days.length} ngày hòa vốn.`) : wrSay(`${green} winning ${pl(green, 'day', 'days')}.`, `${green} ngày thắng.`),
+    !green && !red ? wrSay('No gain, no loss. You broke even.', 'Không lãi, không lỗ. Bạn hòa vốn.') : !red && green ? wrSay('Not one losing day. Rare air.', 'Không một ngày thua. Hiếm lắm.')
+      : !green ? wrSay(`${red} losing. Rough, and you kept the record.`, `${red} ngày thua. Khó, nhưng bạn vẫn ghi lại.`)
+        : green > red ? wrSay(`${red} losing. Winning days led.`, `${red} ngày thua. Ngày thắng dẫn trước.`) : wrSay(`${red} losing. Darker means bigger.`, `${red} ngày thua. Càng đậm, càng lớn.`));
   add('orbs', wrSay('Every trade', 'Từng lệnh'), wrSay('You took', 'Bạn đã vào'),
     wrSay(`${list.length} ${pl(list.length, 'trade', 'trades')}.`, `${list.length} lệnh.`),
     wins / list.length >= 0.6 ? wrSay(`${wins} filled dots won. You read it well.`, `${wins} chấm đặc thắng. Bạn đọc chuẩn.`)
@@ -83,9 +83,10 @@ function wrappedArtCards({ month, days, blocks, monthName, val, short, hidden = 
     wrSay('Each ridge is a week of trades.', 'Mỗi đường là một tuần giao dịch.'),
     { labels: blocks.map((b) => `${wrSay('Week', 'Tuần')} ${b.no}   ${val(b.net, b.trades)}`) });
   add('days', wrSay('Days', 'Các ngày'),
-    bestDay.net > 0 ? wrSay('Your best day:', 'Ngày tốt nhất của bạn:') : wrSay('Your smallest red day:', 'Ngày lỗ ít nhất của bạn:'),
+    bestDay.net > 0 ? wrSay('Your best day:', 'Ngày tốt nhất của bạn:') : bestDay.net === 0 ? wrSay('Your best day broke even:', 'Ngày tốt nhất của bạn hòa vốn:') : wrSay('Your smallest losing day:', 'Ngày lỗ ít nhất của bạn:'),
     val(bestDay.net, bestDay.trades), bestDay.net > 0 ? wrSay(`on ${short(bestDay.date)}. ${wrappedSizeLine(bestDay.net, hidden)}`, `ngày ${short(bestDay.date)}. ${wrappedSizeLine(bestDay.net, hidden)}`)
-      : wrSay(`on ${short(bestDay.date)}. Even this one was red.`, `ngày ${short(bestDay.date)}. Ngày này cũng vẫn đỏ.`));
+      : bestDay.net === 0 ? wrSay(`on ${short(bestDay.date)}. No gain, no loss.`, `ngày ${short(bestDay.date)}. Không lãi, không lỗ.`)
+      : wrSay(`on ${short(bestDay.date)}. Even this one lost.`, `ngày ${short(bestDay.date)}. Ngày này vẫn lỗ.`));
   if (nets[bestIdx] > 0) {
     const at = (bestIdx + 1) / nets.length;
     const when = at <= 1 / 3 ? wrSay('early', 'sớm') : at <= 2 / 3 ? wrSay('mid-month', 'giữa chừng') : wrSay('late', 'muộn');
@@ -97,7 +98,7 @@ function wrappedArtCards({ month, days, blocks, monthName, val, short, hidden = 
   add('spiral', wrSay('Spiral', 'Xoắn ốc'), wrSay('Every trade, in order:', 'Từng lệnh, theo thứ tự:'), `${list.length}.`,
     wrSay('Start in the middle. Filled ones won.', 'Bắt đầu từ giữa. Chấm đặc là thắng.'));
   if (grossLoss > 0) {
-    add('mixtape', wrSay('Money back', 'Thu về'), wrSay('For every $1 you lost,', 'Cứ mỗi $1 bạn thua,'), `$${(grossWin / grossLoss).toFixed(2)}`,
+    add('mixtape', wrSay('Money back', 'Thu về'), wrSay(`For every ${MONEY_FX.symbol}1 you lost,`, `Cứ mỗi ${MONEY_FX.symbol}1 bạn thua,`), `${MONEY_FX.symbol}${(grossWin / grossLoss).toFixed(2)}`,
       grossWin / grossLoss >= 1.5 ? wrSay('came back. Your wins carried you.', 'quay về. Lệnh thắng gánh bạn.')
         : grossWin >= grossLoss ? wrSay('came back. Just ahead.', 'quay về. Vừa đủ nhỉnh hơn.')
           : grossWin / grossLoss >= 0.7 ? wrSay('came back. Close, not there yet.', 'quay về. Gần rồi, chưa tới.') : wrSay('came back. Losses ran bigger.', 'quay về. Lệnh thua to hơn.'));
@@ -111,7 +112,9 @@ function wrappedArtCards({ month, days, blocks, monthName, val, short, hidden = 
 }
 
 const waHex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
-const waMix = (a, b, t) => `rgb(${waHex(a).map((v, i) => Math.round(v + (waHex(b)[i] - v) * t)).join(',')})`;
+const waMix = (a, b, t) => `#${waHex(a).map((v, i) => Math.round(v + (waHex(b)[i] - v) * t).toString(16).padStart(2, '0')).join('')}`;
+/** The day number's colour on a filled cell: the card's own ink where it reads, else white or black, whichever does. */
+const waOn = (cell, ink) => (contrastRatio(cell, ink) >= 4.5 ? ink : contrastRatio(cell, '#ffffff') >= contrastRatio(cell, '#000000') ? '#ffffff' : '#000000');
 const waDot = (ctx, x, y, r, fill, stroke, lw) => {
   ctx.beginPath(); ctx.arc(x, y, Math.max(0, r), 0, Math.PI * 2);
   if (fill) { ctx.fillStyle = fill; ctx.fill(); }
@@ -166,6 +169,19 @@ function waRipples(ctx, W, H, pal, dist, period, reach, top) {
   ctx.drawImage(off, 0, 0, W, H);
 }
 
+/** At most `n` points of a line, its highs and lows kept: enough for a shape, and far quicker to measure against. */
+function waThin(list, n = 160, of = (v) => v) {
+  if (list.length <= n) return list;
+  const out = [list[0]], size = (list.length - 2) / ((n - 2) / 2);
+  for (let k = 0; k < (n - 2) / 2; k++) {
+    const part = list.slice(1 + Math.floor(k * size), 1 + Math.max(Math.floor(k * size) + 1, Math.floor((k + 1) * size)));
+    let lo = 0, hi = 0;
+    part.forEach((v, i) => { if (of(v) < of(part[lo])) lo = i; if (of(v) > of(part[hi])) hi = i; });
+    for (const i of [...new Set([lo, hi])].sort((a, b) => a - b)) out.push(part[i]);
+  }
+  out.push(list[list.length - 1]);
+  return out;
+}
 const waToLine = (pts) => (x, y) => {
   let best = 1e18;
   for (let i = 0; i < pts.length - 1; i++) {
@@ -182,24 +198,38 @@ const WRAPPED_PAINTERS = {
   ripple(c) {
     const { ctx, W, H, ink, box } = c;
     const pts = waCurve(c.points, -40, W + 40, box.y + box.h * 0.3, box.y + box.h * 0.82);
-    waRipples(ctx, W, H, c.pal, waToLine(pts), 210, 300, box.y);
+    waRipples(ctx, W, H, c.pal, waToLine(waThin(pts, 90, (p) => p[1])), 210, 300, box.y);
     waLine(ctx, pts, ink, 7);
   },
   orbs(c) {
-    const { ctx, W, H, ink, bg, box, nets } = c;
-    const n = nets.length, cols = Math.max(3, Math.min(10, Math.round(Math.sqrt((n * box.w) / box.h)))), rows = Math.ceil(n / cols);
+    const { ctx, W, H, ink, bg, nets } = c;
+    const n = nets.length, full = c.box, many = Math.sqrt((full.w * full.h) / Math.max(1, n)) < 60;
+    const box = many ? { x: full.x + 40, y: full.y + 90, w: full.w - 80, h: full.h - 150 } : full; // room for the rings round a dense field
+    const cols = Math.max(3, Math.round(Math.sqrt((n * box.w) / box.h))), rows = Math.ceil(n / cols);
     const step = Math.min(box.w / (cols + 0.5), box.h / rows);
     const x0 = box.x + (box.w - step * (cols + 0.5)) / 2 + step / 2, y0 = box.y + (box.h - step * rows) / 2 + step / 2;
     const max = Math.max(1, ...nets.map(Math.abs));
     const dots = nets.map((v, i) => [x0 + ((i % cols) + (Math.floor(i / cols) % 2 ? 0.5 : 0)) * step, y0 + Math.floor(i / cols) * step, step * (0.12 + 0.22 * (Math.abs(v) / max)), v > 0]);
-    waRipples(ctx, W, H, c.pal, (x, y) => { let d = 1e9; for (const [px, py, r] of dots) { const e = Math.hypot(x - px, y - py) - r; if (e < d) d = e; } return Math.max(0, d); }, step * 0.66, step * 0.56, box.y);
+    // rings round each dot; with hundreds of dots they would only flicker, so then the rings go round the whole field
+    const near = (x, y) => {
+      let d = 1e9;
+      const row = Math.max(0, Math.min(rows - 1, Math.round((y - y0) / step))), col = Math.max(0, Math.min(cols - 1, Math.round((x - x0) / step)));
+      for (let r = Math.max(0, row - 1); r <= Math.min(rows - 1, row + 1); r++) for (let k = Math.max(0, col - 1); k <= Math.min(cols - 1, col + 1); k++) {
+        const dot = dots[r * cols + k];
+        if (dot) d = Math.min(d, Math.hypot(x - dot[0], y - dot[1]) - dot[2]);
+      }
+      return Math.max(0, d);
+    };
+    const bx1 = x0 + step * cols, by1 = y0 + step * (rows - 0.5);
+    if (many) waRipples(ctx, W, H, c.pal, (x, y) => { const d = Math.hypot(Math.max(x0 - step - x, 0, x - bx1), Math.max(y0 - step - y, 0, y - by1)); return d > 0 ? d : 1e6; }, 84, 110, full.y);
+    else waRipples(ctx, W, H, c.pal, near, step * 0.66, step * 0.56, box.y);
     for (const [x, y, r, won] of dots) waDot(ctx, x, y, r, won ? ink : bg, ink, Math.max(2, step * 0.028));
   },
   peak(c) {
     const { ctx, W, H, ink, bg, box } = c;
     const pts = waCurve(c.points, box.x + 24, box.x + box.w - 24, box.y + box.h * 0.32, box.y + box.h * 0.78);
     const [bx, by] = pts[Math.min(pts.length - 1, c.card.at || 1)];
-    waRipples(ctx, W, H, c.pal, (x, y) => Math.hypot(x - bx, y - by), 190, 560, box.y);
+    waRipples(ctx, W, H, c.pal, (x, y) => Math.hypot(x - bx, y - by), 190, 560, box.y + 100); // the rings stay off the small line above
     waLine(ctx, pts, ink, 6);
     waDot(ctx, bx, by, 24, ink, bg, 7);
   },
@@ -220,11 +250,12 @@ const WRAPPED_PAINTERS = {
     for (const [d, col, row] of cells) {
       const x = x0 + col * (side + gap), y = box.y + (row - firstRow) * (side + gap), net = by.get(d);
       const a = net === undefined ? 0.07 : 0.28 + 0.72 * (Math.abs(net) / max);
-      ctx.fillStyle = waMix(bg, net === undefined ? ink : net >= 0 ? accent : '#d63e28', a);
-      waPill(ctx, x, y, side, side, side * 0.16); ctx.fill();
-      ctx.fillStyle = net !== undefined && a >= 0.6 ? '#ffffff' : ink;
-      ctx.font = `700 ${Math.round(side * 0.18)}px ${VC_SANS}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-      ctx.fillText(String(d), x + side * 0.13, y + side * 0.17);
+      const cell = waMix(bg, net === undefined ? ink : net >= 0 ? accent : '#d63e28', a);
+      ctx.fillStyle = cell;
+      waPill(ctx, x, y, side, side, side * c.corner); ctx.fill();
+      ctx.fillStyle = waOn(cell, ink);
+      ctx.font = `700 ${Math.max(vcFloorOf(ctx), Math.round(side * 0.18))}px ${c.face}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(String(d), x + side * (0.1 + c.corner * 0.2), y + side * (0.14 + c.corner * 0.2));
     }
   },
   days(c) {
@@ -235,8 +266,8 @@ const WRAPPED_PAINTERS = {
     const sc = (box.h - 40) / (up + down || 1), base = box.y + 20 + up * sc;
     dayNets.forEach((x, i) => {
       const left = x0 + i * step + (step - bw) / 2, h = Math.max(6, Math.abs(x.net) * sc);
-      if (x.net >= 0) { ctx.fillStyle = x.net === up && up > 0 ? accent : ink; waPill(ctx, left, base - h, bw, h, bw / 2); ctx.fill(); }
-      else { ctx.strokeStyle = ink; ctx.lineWidth = 4; waPill(ctx, left, base + 12, bw, h, bw / 2); ctx.stroke(); }
+      if (x.net >= 0) { ctx.fillStyle = x.net === up && up > 0 ? accent : ink; waPill(ctx, left, base - h, bw, h, bw * c.bar); ctx.fill(); }
+      else { ctx.strokeStyle = ink; ctx.lineWidth = 4; waPill(ctx, left, base + 12, bw, h, bw * c.bar); ctx.stroke(); }
     });
     ctx.fillStyle = ink; ctx.fillRect(box.x, base + 5, box.w, 2);
   },
@@ -261,7 +292,7 @@ const WRAPPED_PAINTERS = {
       ctx.lineTo(box.x + box.w, base + 40); ctx.lineTo(box.x, base + 40); ctx.closePath(); ctx.fill();
       waLine(ctx, pts, blocks[k].net === top ? accent : ink, 5);
     });
-    ctx.fillStyle = ink; ctx.font = `600 26px ${VC_SANS}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = ink; ctx.font = `600 32px ${c.face}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
     paths.forEach(({ base }, k) => ctx.fillText(String((c.card.labels || [])[k] || ''), box.x, base + 30, box.w));
   },
   spiral(c) {
@@ -283,16 +314,20 @@ const WRAPPED_PAINTERS = {
   },
   mixtape(c) {
     const { ctx, W, H, ink, bg, box } = c;
-    const cy = box.y + box.h * 0.6;
-    ctx.save(); ctx.beginPath(); ctx.rect(0, box.y - 60, W, H - box.y + 60); ctx.clip();
-    for (let k = 16; k > 0; k--) waDot(ctx, W, cy, k * 62, k % 2 ? ink : bg);
+    const cy = box.y + box.h * 0.6, end = H - c.signed; // the story's mark on a phone signs the foot: the pattern stops above it
+    ctx.save(); ctx.beginPath(); ctx.rect(0, box.y - 60, W, end - box.y + 60); ctx.clip();
+    // on the story's page the rings close inside it; a poster's run on under its panel
+    const rings = c.chrome ? 16 : Math.floor((cy - box.y + 50) / 62);
+    for (let k = rings; k > 0; k--) waDot(ctx, W, cy, k * 62, k % 2 ? ink : bg);
     ctx.fillStyle = ink;
-    for (let i = 0; i < 6; i++) for (let j = 0; j < 4; j++) if ((i + j) % 2 === 0) ctx.fillRect(i * 90, H - 360 + j * 90, 90, 90);
+    for (let i = 0; i < 6; i++) for (let j = 0; j < 4; j++) if ((i + j) % 2 === 0) ctx.fillRect(i * 90, end - 360 + j * 90, 90, 90);
     ctx.restore();
   },
   contour(c) {
-    const { ctx, W, H, ink, accent, box, points } = c;
-    const pts = waCurve(points, box.x + 26, box.x + box.w - 26, box.y + box.h * 0.2, box.y + box.h * 0.85);
+    const { ctx, W, H, ink, accent, box } = c;
+    const points = waThin(c.points);
+    const soft = Math.min(150, box.h * 0.15), near2 = soft * soft, far2 = near2 * 9; // how far each point's hill reaches
+    const pts = waCurve(points, box.x + 26, box.x + box.w - 26, box.y + box.h * 0.26, box.y + box.h * 0.8);
     const s = 6, cols = Math.ceil(W / s) + 1, rows = Math.ceil((H - box.y) / s) + 1;
     const lo = Math.min(...points), span = Math.max(...points) - lo || 1;
     const field = new Float32Array(cols * rows);
@@ -301,7 +336,7 @@ const WRAPPED_PAINTERS = {
       let v = 0;
       for (let k = 0; k < pts.length; k++) {
         const dx = i * s - pts[k][0], dy = box.y + j * s - pts[k][1], d2 = dx * dx + dy * dy;
-        if (d2 < 202500) v += ((points[k] - lo) / span + 0.3) * Math.exp(-d2 / 22500);
+        if (d2 < far2) v += ((points[k] - lo) / span + 0.3) * Math.exp(-d2 / near2);
       }
       field[j * cols + i] = v; if (v > top) top = v;
     }
@@ -330,7 +365,8 @@ const WRAPPED_PAINTERS = {
 };
 
 /** Draws one picture card onto `canvas`. o: { w, h, seed, shuffle, holder, chrome } — `chrome: false` leaves out the brand line
- *  and the holder (the full-screen story has its own bar). */
+ *  and the holder (the full-screen story has its own bar). The page can be any shape: the text and the drawing keep to a column of
+ *  1080 in its middle, and grounds that run off the edge reach the page's own. `inset`: room kept clear at the top and the foot. */
 function drawWrappedArt(canvas, card, meta, o = {}) {
   const W = o.w || 1080, H = o.h || 1920;
   canvas.width = W; canvas.height = H;
@@ -351,30 +387,45 @@ function drawWrappedArt(canvas, card, meta, o = {}) {
   }
 
   const top = chrome ? 0 : -60;
+  const [head0, foot] = o.inset || [0, 0], lift = Math.max(0, head0 - ((tall ? 390 : 230) + top - 60));
   const at = tall ? { lead: 390 + top, value: 580 + top, sub: 765 + top, box: 870 + top } : { lead: 230 + top, value: 390 + top, sub: 540 + top, box: 620 + top };
-  const box = { x: 64, y: at.box, w: W - 128, h: H - at.box - (chrome && o.holder ? 130 : 80) };
-  const c = { ctx, W, H, bg, ink, accent, pal, box, card, meta, nets, dayNets, blocks, points: meta.points && meta.points.length > 1 ? meta.points : [0, ...nets] };
+  for (const k in at) at[k] += lift;
+  const col = Math.min(W, 1080), edge = (W - col) / 2;
+  ctx.vcFloor = vcFloor(col);
+  const box = { x: edge + 64, y: at.box, w: col - 128, h: H - at.box - Math.max(chrome && o.holder ? 130 : 80, foot) };
+  const { face, head } = wrappedFace(), shape = shapeNow();
+  const c = { ctx, W, H, bg, ink, accent, pal, box, card, meta, nets, dayNets, blocks, chrome, face, signed: (!chrome && o.signed) || 0, corner: shape.art, bar: Math.min(0.5, shape.art * 4), points: meta.points && meta.points.length > 1 ? meta.points : [0, ...nets] };
   if (nets.length && WRAPPED_PAINTERS[card.art]) WRAPPED_PAINTERS[card.art](c);
   // glass frosts the art itself, under the sharp text; art that carries its own figures keeps them readable
   if (o.glass && !['calendar', 'contour', 'ridges'].includes(card.art)) vcGlass(ctx, W, H, readableOn(bg) !== '#ffffff', false);
   // the text stands on its own panel on the mixtape card, over the rings
-  if (card.art === 'mixtape') { ctx.fillStyle = accent; ctx.fillRect(40, at.lead - 90, W - 80, at.sub - at.lead + 180); }
+  if (card.art === 'mixtape') { ctx.fillStyle = accent; waPill(ctx, edge + 40, at.lead - 90, col - 80, at.sub - at.lead + 180, 280 * shape.art); ctx.fill(); }
   const textInk = card.art === 'mixtape' ? '#161616' : ink;
 
   ctx.fillStyle = textInk; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  const put = (text, y, weight, max, width = W - 128) => {
-    const size = vcFit(ctx, String(text), (s) => `${weight} ${s}px ${VC_SANS}`, max, width);
-    ctx.font = `${weight} ${size}px ${VC_SANS}`;
+  const put = (text, y, weight, max, width = col - 128) => {
+    const size = vcFit(ctx, String(text), (s) => `${weight} ${s}px ${face}`, max, width);
+    ctx.font = `${weight} ${size}px ${face}`;
     ctx.fillText(String(text), W / 2, y, width);
   };
   put(card.headline, at.lead, 500, 54);
-  put(card.value, at.value, 800, tall ? 240 : 190);
-  put(card.sub, at.sub, 500, 48);
+  put(card.value, at.value, head, tall ? 240 : 190);
+  // a line too long to be said at 36 px takes two lines, not smaller or squeezed letters
+  ctx.font = `500 36px ${face}`;
+  if (ctx.measureText(String(card.sub)).width <= col - 128) put(card.sub, at.sub, 500, 48);
+  else wrLines(ctx, card.sub, col - 128, 2).forEach((line, k) => ctx.fillText(line, W / 2, at.sub + k * 46, col - 128));
 
   if (chrome) {
     ctx.fillStyle = ink; ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left'; ctx.font = `800 34px ${VC_SANS}`; ctx.fillText('VISION', 64, 92);
-    ctx.textAlign = 'right'; ctx.font = `500 30px ${VC_SANS}`; ctx.fillText(String(meta.label || ''), W - 64, 92, W / 2);
-    if (o.holder) { ctx.textAlign = 'left'; ctx.fillText(`@${String(o.holder).replace(/^@/, '')}`, 64, H - 64, W / 2); }
+    drawBrand(ctx, 64, 104, 34, ink);
+    ctx.textAlign = 'right'; ctx.font = `500 30px ${face}`; ctx.fillText(String(meta.label || ''), W - 64, 92, W / 2);
+    if (o.holder) { // on a patch of the card's ground, so no pattern runs through the name
+      const who = `@${String(o.holder).replace(/^@/, '')}`;
+      ctx.textAlign = 'left';
+      const wide = Math.min(ctx.measureText(who).width, W - 128);
+      ctx.fillStyle = bg; waPill(ctx, 44, H - 94, wide + 40, 60, 60 * c.bar); ctx.fill();
+      ctx.fillStyle = ink; ctx.fillText(who, 64, H - 64, W - 128);
+    }
   }
+  return { picture: `art:${card.art}` };
 }

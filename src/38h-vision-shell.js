@@ -1,22 +1,22 @@
 // ---------- Vision shell: shared constants and the one place the Vision motion layer is switched on ----------
 // Pickers and numbers (38m), dialogs (38n), tab moves and the curtain (38o), the scroll's weight (38l), the top bar (38q),
-// the Day/Week folder (38r) and Vision Wrapped (38v, 38w) use these. Everything here is Vision (Liquid) only.
+// the Day/Week folder (38r) and Vision Wrapped (38v, 38w) use these. 
 const labSay = (en, vi) => (LANG === 'vi' ? vi : en);
 let LAB_PLUGIN = null; // the instance visionShell was given: the plugin id differs between the dev build and Vision
 const labPlugin = () => LAB_PLUGIN;
 const labPage = () => document.querySelector('.workspace-leaf.mod-active .view-content.tvj-dashboard');
 const labStill = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches || motionLevel() !== 'full';
-const labMotion = () => typeof document !== 'undefined' && !!document.body && isLiquid() && motionLevel() === 'full';
+const labMotion = () => lookOn() && motionLevel() === 'full';
 const labOut = 'cubic-bezier(0.26, 1, 0.48, 1)';
 const labEase = 'cubic-bezier(0.48, 0, 0.11, 1)';
 let labSeq = 0; // a token for each running roll or swap, so a late timer can tell it has been replaced
 
 const LAB_MARKS = ['data-tvj-lab', 'data-tvj-bar'];
-/** The marks the Vision CSS keys on, on <body>: on in Vision (Liquid), off in any other look. */
+/** The marks the motion CSS keys on, on <body>. */
 function visionMark() {
   if (typeof document === 'undefined' || !document.body || !document.body.setAttribute) return;
-  if (isLiquid()) { bodyAttr('data-tvj-lab', 'on'); if (typeof labBarApply === 'function') labBarApply(); return; }
-  for (const name of LAB_MARKS) bodyAttr(name, null);
+  bodyAttr('data-tvj-lab', 'on');
+  if (typeof labBarApply === 'function') labBarApply();
 }
 
 /** Switches the Vision layer on when the plugin loads. Everything it listens to is released when the plugin unloads. */
@@ -45,7 +45,7 @@ function visionShell(plugin) {
     const base = DashboardView.prototype.renderLiquidHome;
     DashboardView.prototype.renderLiquidHome = function (root, allItems, groups) {
       base.call(this, root, allItems, groups);
-      if (!isLiquid() || (typeof isPriority === 'function' && isPriority(this.plugin.settings))) return;
+      if (typeof isPriority === 'function' && isPriority(this.plugin.settings)) return;
       try { if (typeof labDaysHome === 'function') labDaysHome(this, root, allItems, groups); } catch (e) { console.error('Vision trade folder:', e); }
       if (typeof wrappedHome === 'function') wrappedHome(this, root, allItems, groups); // 38w: the month row
     };

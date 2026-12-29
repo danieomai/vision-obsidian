@@ -7,22 +7,30 @@
 // past accounts. Rule fields:
 //   target · maxLoss + drawdown ('static' | 'eod' trails the best end-of-day balance | 'intraday' trails the best
 //   closed-trade balance) + lockAt (the line stops trailing at start + lockAt) · dailyLoss + dailyHard (fails the
-//   account; otherwise it only ends the day) with dailyAfter { profitPct, amount }, dailyTiers [{ profit, amount }],
-//   dailyScale { atBalance, pctOfPeakProfit } · minDays · minProfitableDays { days, minProfit } · consistency
-//   (+ consistencyCushion) · maxContracts / initialContracts / sizeTiers [{ profit, max }] / profitPerContract /
-//   maxContractsCap, counted in minis (microsPerContract micros = 1) · reviewDayProfit · payout (funded steps; see
+//   account; otherwise it only ends the day; dailyHardBelowStart: it fails when the balance is then under the start) with dailyAfter { profitPct, amount }, dailyTiers [{ profit, amount }],
+//   dailyScale { atBalance, pctOfPeakProfit }, dailyEndsAtLock (no daily limit once the max loss line stops) ·
+//   minDays · minProfitableDays { days, minProfit } · consistency (+ consistencyCushion) · maxContracts / initialContracts / sizeTiers [{ profit, max }] / profitPerContract /
+//   maxContractsCap, counted in minis (microsPerContract micros = 1) · microsOnly (no minis at all, and this many micros at most) ·
+//   dailyProfitCap (the most profit that counts in a day) · endsAfterDays (calendar days from the day an evaluation is bought) ·
+//   reviewDayProfit · payout (funded steps; see
 //   payoutCheck): cycle { kind: qualifying_days | trading_days | calendar_days | none, days, minimumDailyProfit,
-//   anchor }, availability { kind: profit_above_starting_balance | profit_above_balance_floor, balanceFloor,
-//   requestPercent }, minimumRequest, maximumRequest { kind: fixed | schedule | none, amount, amounts, repeatLast },
-//   profitSplit { percent, schedule: [percent for the 1st payout, 2nd, ...] }, afterPayout { balanceAction: deduct_request | reset_to_starting_balance, drawdownAction:
+//   winningDays: how many of the trading_days have to be winning ones, anchor, firstDays: calendar days before the first payout when it waits longer than the later ones }, availability { kind: profit_above_starting_balance | profit_above_balance_floor, balanceFloor,
+//   laterBalanceFloor: once the minimumBalancePayouts are taken, requestPercent }, minimumRequest, maximumRequest { kind: fixed | schedule | none, amount, amounts, repeatLast,
+//   thenPercentOfProfit: after the last amount, this share of the profit in the account },
+//   profitSplit { percent, schedule: [percent for the 1st payout, 2nd, ...], firstAmount + thenPercent: another share once that much was paid out }, afterPayout { balanceAction: deduct_request | reset_to_starting_balance, drawdownAction:
 //   lock_at_balance (at drawdownFloor: a balance, or an amount above the start when below it) | unchanged | reset_from_starting_balance, resetCycle,
 //   maximumPayoutOutcome }, and optionally maxBestDayPercent(Schedule), minimumCycleProfit(Schedule),
-//   firstPayoutCycleProfitExempt, requirePositiveCycleProfitAfterFirst, minimumBalance, maximumPayouts,
-//   minimumElapsedHours, newProfitPercentOfRequest.
+//   firstPayoutCycleProfitExempt, requirePositiveCycleProfitAfterFirst, minimumBalance (for the first
+//   minimumBalancePayouts), bestDayPayouts (the best-day rule counts for the first ones only), cappedPayouts (the firm limits these
+//   payouts too, by an amount that is not listed), maximumPayouts, minimumElapsedHours, newProfitPercentOfRequest.
+// Numbers that were put right, and the accounts that still hold the old ones: src/11b and src/41d.
+// A plan with sold: false is no longer sold; it stays for the accounts that are on it.
 
 const DRAWDOWN_LABELS = { static: 'Fixed from the start', eod: 'Trailing, end of day', intraday: 'Trailing, intraday (closed trades)' };
 const STAGE_LABELS = { evaluation: 'Evaluation', sim_funded: 'Sim funded', live_funded: 'Live funded' };
 const MICRO_ROOTS = new Set(['MNQ', 'MES', 'MYM', 'M2K', 'MCL', 'MGC', 'SIL', 'MBT', 'MET', 'M6E']);
+const OTHER_MICROS = new Set(['M6A', 'M6B', 'MHG', 'MNG', 'MSL', 'MXP', 'M6J', 'M6S', '1OZ']); // micros too, where a plan takes nothing else
+const FULL_SIZE = new Set(['NQ', 'ES', 'YM', 'RTY', 'EMD', 'NKD', 'GC', 'SI', 'HG', 'PL', 'PA', 'QO', 'QI', 'CL', 'QM', 'NG', 'QG', 'RB', 'HO', '6A', '6B', '6C', '6E', '6J', '6M', '6N', '6S', 'E7', 'J7', 'ZB', 'UB', 'ZN', 'TN', 'ZF', 'ZT', 'ZC', 'ZS', 'ZW', 'ZL', 'ZM', 'HE', 'LE', 'GF', 'BTC', 'ETH']);
 const sizeLabel = (n) => (n >= 1000 ? `${Math.round(n / 100) / 10}K` : String(n));
 const positive = (v) => { const n = Number(v); return v !== null && v !== '' && v !== undefined && Number.isFinite(n) && n > 0 ? n : null; };
 /** The market a firm on the list trades: 'cfd' or 'futures' (the default). */
@@ -92,7 +100,7 @@ function filledLogo(image) {
     o.fill();
     o.drawImage(image, x0, y0, bw, bh, 0, 0, 128, 128);
     return out.toDataURL('image/png');
-  } catch (e) {
+  } catch {
     return image.src;
   }
 }
@@ -119,7 +127,9 @@ function firmPlans(firm) {
     if (!plans.has(name)) plans.set(name, []);
     plans.get(name).push(ch);
   }
-  return [...plans].map(([name, challenges]) => ({ name, challenges: [...challenges].sort((a, b) => a.size - b.size) }));
+  const rows = [...plans].map(([name, challenges]) => ({ name, challenges: [...challenges].sort((a, b) => a.size - b.size) }));
+  const gone = (x) => x.challenges.every((c) => c.sold === false); // plans no longer sold come last
+  return [...rows.filter((x) => !gone(x)), ...rows.filter(gone)];
 }
 /** "12 plans · $25K to $150K": how many challenges a firm has, and its smallest and largest account. */
 function firmSummary(firm) {
@@ -166,6 +176,7 @@ function rulesFromStep(firm, challenge, index) {
 function dailyLimitFor(rules, start, dayStart, peakEodProfit) {
   let limit = positive(rules.dailyLoss);
   if (!limit) return null;
+  if (rules.dailyEndsAtLock && peakEodProfit >= (positive(rules.maxLoss) || Infinity) + (Number(rules.lockAt) || 0)) return null;
   const profit = dayStart - start;
   if (rules.dailyAfter && profit >= ((positive(rules.size) || start) * rules.dailyAfter.profitPct) / 100) limit = rules.dailyAfter.amount;
   for (const t of rules.dailyTiers || []) if (profit >= t.profit) limit = t.amount;
@@ -185,6 +196,14 @@ function maxContractsFor(rules, profit) {
   }
   return positive(rules.maxContracts) || positive(rules.initialContracts) || null;
 }
+/** What a "micros only" plan allows of a trade: 0 of a mini, its number of micros else; null when the trade is within it. A symbol
+ *  Vision does not know is left alone. */
+function overMicros(t, rules) {
+  const most = positive(rules.microsOnly), symbol = String(t.symbol || '').toUpperCase();
+  if (!most) return null;
+  if (MICRO_ROOTS.has(symbol) || OTHER_MICROS.has(symbol)) return t.qty > most ? most : null;
+  return FULL_SIZE.has(symbol) ? 0 : null;
+}
 const contractsIn = (t, rules) => (MICRO_ROOTS.has(String(t.symbol || '').toUpperCase()) ? t.qty / (positive(rules.microsPerContract) || 10) : t.qty);
 
 // The payouts recorded in the settings; the plugin points this at them when it loads, and challengeStatus reads them.
@@ -195,38 +214,135 @@ let payoutsSource = () => [];
 const lockedLine = (start, floor) => { const f = Number(floor) || 0; return f >= start && f > 0 ? f : start + f; };
 const payoutReceived = (p) => (Number.isFinite(p.received) ? p.received : Number(p.amount) || 0);
 const addDays = (iso, n) => { const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+/** The firm's trading day of a trade written on `date` at `time` (`zone`'s clock, else this computer's): futures firms count the session that opens
+ *  at 18:00 New York time as the next day's, and Friday evening and the weekend as Monday's. A trader east of New York (Vietnam, say)
+ *  writes one session across two dates, and one west of it can write the evening session on the day before; both are one day here.
+ *  00:00 is what a trade without a time holds, so it keeps its date, unless it is known to be midnight (`real`). */
+const PROP_DAY_CLOCK = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const NY_OFFSETS = new Map(); // by UTC day: asking the clock for every trade made the Accounts page three times slower
+function offsetOf(clock, seen, ms) { // a zone's distance from UTC, in milliseconds
+  const read = (x) => { const p = Object.fromEntries(clock.formatToParts(new Date(x)).map((y) => [y.type, y.value])); return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute) - Math.floor(x / 60000) * 60000; };
+  const day = Math.floor(ms / 86400000);
+  let known = seen.get(day);
+  if (known === undefined) {
+    const from = read(day * 86400000);
+    seen.set(day, known = from === read((day + 1) * 86400000) ? from : null); // null: the clock changes on this day
+  }
+  return known === null ? read(ms) : known;
+}
+const nyOffset = (ms) => offsetOf(PROP_DAY_CLOCK, NY_OFFSETS, ms);
+const ZONE_CLOCKS = new Map([['America/New_York', [PROP_DAY_CLOCK, NY_OFFSETS]]]);
+/** The moment a clock in `zone` (a zone's name or a fixed offset) showed `hours`:`minutes` (past 24 runs into the next day) on `date`; NaN for no date. */
+function zoneMoment(zone, date, hours, minutes) {
+  const [y, mo, d] = String(date).split('-').map(Number), naive = Date.UTC(y, mo - 1, d, +hours, +minutes);
+  if (zone === 'local') { const at = new Date(`${date}T00:00:00`); at.setHours(+hours, +minutes); return at.getTime(); }
+  if (zone === 'UTC' || !Number.isFinite(naive)) return naive;
+  const fixed = CLOCK_OFFSET.exec(zone);
+  if (fixed) return naive - (fixed[1] === '-' ? -1 : 1) * (+fixed[2] * 60 + +fixed[3]) * 60000;
+  if (!ZONE_CLOCKS.has(zone)) ZONE_CLOCKS.set(zone, [new Intl.DateTimeFormat('en-US', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }), new Map()]);
+  const [clock, seen] = ZONE_CLOCKS.get(zone);
+  return naive - offsetOf(clock, seen, naive - offsetOf(clock, seen, naive));
+}
+// The import's zone choices; the plugin points this at its settings when it loads.
+let importZonesSource = () => ({});
+/** The zone a trade's date and time are written in when it is not this computer's clock, else ''. Its note says so (`clock`); a file
+ *  imported before notes did is read by the import's own choices: the zone the trades were kept in, when it was not the file's. */
+function tradeZone(t, s = importZonesSource()) {
+  if (t.clockZone) return t.clockZone;
+  const zone = /^csv-/.test(String(t.id || '')) && s.importZoneFrom && s.importZoneFrom !== s.importZoneTo ? s.importZoneTo : '';
+  return zone && zone !== 'local' ? zone : '';
+}
+function propDay(date, time, real, zone) {
+  const clock = String(time || ''), m = /^(\d{1,2}):(\d{2})/.exec(clock);
+  if (!m || (!real && /^0?0:00(:00)?$/.test(clock))) return date; // no time given: the date as typed
+  const at = zoneMoment(zone || 'local', date, m[1], m[2]); // the Session panel's clock runs on past midnight (24:10)
+  if (!Number.isFinite(at)) return date;
+  const d = new Date(at + nyOffset(at) + 6 * 3600000), wd = d.getUTCDay(); // 18:00 there is the next midnight
+  if (wd === 6 || wd === 0) d.setUTCDate(d.getUTCDate() + (wd === 6 ? 2 : 1));
+  return d.toISOString().slice(0, 10);
+}
+const dateNow = () => isoDay(new Date(Date.now()));
+/** The trading day that is running now. New York closes at 17:00 and opens the next day at 18:00: in between it is the next day already. */
+const propToday = (now = new Date(Date.now())) => { const at = new Date(now.getTime() + 3600000); return propDay(isoDay(at), `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`, true); };
+/** Whether an account is with a CFD firm. Those end the day at their server's midnight, and MetaTrader writes that server's time: a date is a day. */
+const cfdRules = (rules) => firmMarket(((PROP_FIRMS && PROP_FIRMS.firms) || []).find((f) => f.name === (rules && rules.firm))) === 'cfd';
+/** The trading day a trade counts to under an account's rules. An imported trade that lasted some time has a real clock, 00:00 too. */
+function firmDay(t, cfd) {
+  if (cfd || t.market === 'cfd') return t.date;
+  const here = new Date().getTimezoneOffset(), zone = tradeZone(t), was = FIRM_DAYS.get(t); // kept with the trade: every draw asks again
+  if (was && was.date === t.date && was.time === t.time && was.here === here && was.zone === zone) return was.day;
+  const day = propDay(t.date, t.time, t.duration > 0 && /^csv-/.test(String(t.id || '')), zone);
+  FIRM_DAYS.set(t, { date: t.date, time: t.time, here, zone, day });
+  return day;
+}
+const FIRM_DAYS = new WeakMap();
 const daysBetween = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
+/** A payout cycle's kind; 'winning_days' is what some accounts hold for qualifying_days. */
+const cycleKind = (c) => (c.kind === 'winning_days' ? 'qualifying_days' : c.kind);
 const nthOf = (list, n, repeatLast) => (!list || !list.length ? null : n <= list.length ? list[n - 1] : repeatLast === false ? null : list[list.length - 1]);
 
-/** A funded step's payout rules: the account's own copy, or the list's for accounts set up before it had them. */
+// what the list gave as "stops trailing at" for Apex Legacy: the balance where the line stops, not where it stands
+const APEX_LEGACY_OLD_LOCK = { 'apex-legacy-25k': 1600, 'apex-legacy-50k': 2600, 'apex-legacy-100k': 3100, 'apex-legacy-150k': 5100, 'apex-legacy-250k': 6600, 'apex-legacy-300k': 7600 };
+/** Once: an account on the Apex Legacy Performance Account that still holds that number gets 100. A number typed
+ *  by hand stays. True when an account changed. */
+function repairApexLegacyLock(settings) {
+  if (settings.apexLockRepaired) return false;
+  settings.apexLockRepaired = true;
+  let changed = false;
+  for (const info of Object.values(settings.accountInfo || {})) {
+    const r = info && info.rules;
+    if (!r || r.stage === 'evaluation' || APEX_LEGACY_OLD_LOCK[r.challengeId] === undefined || Number(r.lockAt) !== APEX_LEGACY_OLD_LOCK[r.challengeId]) continue;
+    info.rules = { ...r, lockAt: 100 };
+    changed = true;
+  }
+  return changed;
+}
+
+/** A funded step's payout rules: the account's own copy, or the list's for accounts set up before it had them (as the list was before
+ *  a number in it was put right: that comes with the person's answer, src/11b). */
 function payoutPolicyOf(rules) {
   if (!rules || rules.stage === 'evaluation') return null;
   if (rules.payout) return rules.payout;
-  const found = rules.challengeId ? catalogChallenge(PROP_FIRMS, rules.challengeId) : null;
-  const step = found && found.challenge.steps[rules.step || 0];
-  return (step && step.stage !== 'evaluation' && step.rules.payout) || null;
+  return rules.challengeId ? listedPayoutBefore(rules.challengeId, Number(rules.step) || 0) : null;
+}
+/** Your share of a payout of `amount`, in percent. Where the share changes after a first sum (Apex Legacy: all of the first $25,000), a
+ *  payout that goes past it is worked out in two parts. */
+function payoutShare(pc, amount) {
+  const ps = (pc && pc.policy && pc.policy.profitSplit) || {}, first = positive(ps.firstAmount);
+  if (!first) return pc ? pc.split : 100;
+  const whole = Math.min(Math.max(0, first - (pc.paidTotal || 0)), Math.max(0, amount)), rest = Math.max(0, amount - whole);
+  if (!(amount > 0)) return whole || (pc.paidTotal || 0) < first ? ps.percent : ps.thenPercent;
+  return Math.round(((whole * ps.percent + rest * ps.thenPercent) / amount) * 1e6) / 1e6;
 }
 
 /** Whether a funded account can take a payout now, and how much. s: { start, balance, days (Map date -> P&L),
- *  cycleStart (first day of this payout cycle, '' = from the start), paidCount, lastPayout, firstTrade, today }. */
+ *  cycleStart (first day of this payout cycle, '' = from the start), paidCount, lastPayout, firstTrade, today (the firm's day),
+ *  calendar (the date: calendar days and hours count by it, or a Saturday would already be Monday) }. */
 function payoutCheck(policy, s) {
+  const date = s.calendar || s.today;
   const nth = s.paidCount + 1;
   const cycle = [...s.days].filter(([d]) => !s.cycleStart || d >= s.cycleStart).sort((a, b) => a[0].localeCompare(b[0]));
   const cycleNet = sum(cycle.map(([, v]) => v));
   const checks = [];
   const check = (label, value, ok, calc, more) => checks.push({ label, value, ok: !!ok, ...(calc ? { calc } : {}), ...(more || {}) });
   const c = policy.cycle || { kind: 'none' };
-  if (c.kind === 'qualifying_days') {
+  const kind = cycleKind(c);
+  if (kind === 'qualifying_days') {
     const n = cycle.filter(([, v]) => v >= (Number(c.minimumDailyProfit) || 0.01)).length;
     check(`Winning days (${moneyUsd(Number(c.minimumDailyProfit) || 0)}+)`, `${n} of ${c.days}`, n >= c.days, null, { need: Math.max(0, c.days - n), unit: 'winning', min: moneyUsd(Number(c.minimumDailyProfit) || 0) });
-  } else if (c.kind === 'trading_days') check('Trading days', `${cycle.length} of ${c.days}`, cycle.length >= c.days, null, { need: Math.max(0, c.days - cycle.length), unit: 'trading' });
-  else if (c.kind === 'calendar_days') {
+  } else if (kind === 'trading_days') check('Trading days', `${cycle.length} of ${c.days}`, cycle.length >= c.days, null, { need: Math.max(0, c.days - cycle.length), unit: 'trading' });
+  if (kind === 'trading_days' && positive(c.winningDays)) {
+    const n = cycle.filter(([, v]) => v >= (Number(c.minimumDailyProfit) || 0.01)).length, min = moneyUsd(Number(c.minimumDailyProfit) || 0);
+    check(`Winning days (${min}+)`, `${n} of ${c.winningDays}`, n >= c.winningDays, null, { need: Math.max(0, c.winningDays - n), unit: 'winning', min });
+  }
+  if (kind === 'calendar_days') {
     const from = c.anchor === 'first_trade' ? (cycle.length ? cycle[0][0] : '') : s.cycleStart || s.firstTrade;
-    const n = from ? Math.max(0, daysBetween(from, s.today)) : 0;
-    check('Days in this cycle', `${n} of ${c.days}`, !!from && n >= c.days, null, { need: Math.max(0, c.days - n), unit: 'calendar' });
+      const n = from ? Math.max(0, daysBetween(from, date)) : 0;
+      const days = (nth === 1 && positive(c.firstDays)) || c.days; // the first payout can wait longer (FundedNext Stellar: 21 days, then 14)
+      check('Days in this cycle', `${n} of ${days}`, !!from && n >= days, null, { need: Math.max(0, days - n), unit: 'calendar' });
   }
   const pct = policy.maxBestDayPercentSchedule ? nthOf(policy.maxBestDayPercentSchedule.percents, nth, policy.maxBestDayPercentSchedule.repeatLast) : positive(policy.maxBestDayPercent);
-  if (pct) {
+  if (pct && !(positive(policy.bestDayPayouts) && nth > policy.bestDayPayouts)) {
     const best = cycle.length ? Math.max(...cycle.map(([, v]) => v)) : 0;
     const share = cycleNet > 0 && best > 0 ? (best / cycleNet) * 100 : null;
     check(`Consistency (best day ${pct}% max)`, share === null ? 'no profit yet' : `${Math.round(share)}%`, share !== null && share <= pct + 1e-9, consistencyPlan({ best, net: cycleNet, limit: pct }));
@@ -234,17 +350,20 @@ function payoutCheck(policy, s) {
   const minCycle = policy.minimumCycleProfitSchedule ? nthOf(policy.minimumCycleProfitSchedule.amounts, nth, policy.minimumCycleProfitSchedule.repeatLast) : positive(policy.minimumCycleProfit);
   if (minCycle && !(policy.firstPayoutCycleProfitExempt && nth === 1)) check(`Profit this cycle (${moneyUsd(minCycle)}+)`, moneyUsd(Math.round(cycleNet * 100) / 100), cycleNet >= minCycle - 1e-9);
   if (policy.requirePositiveCycleProfitAfterFirst && nth > 1) check('Profit since the last payout', moneyUsd(Math.round(cycleNet * 100) / 100), cycleNet > 0);
-  if (positive(policy.minimumBalance)) check(`Balance (${moneyUsd(policy.minimumBalance)}+)`, moneyUsd(Math.round(s.balance)), s.balance >= policy.minimumBalance - 1e-9);
+  const early = !(positive(policy.minimumBalancePayouts) && nth > policy.minimumBalancePayouts), minBalance = early ? positive(policy.minimumBalance) : null;
+  if (minBalance) check(`Balance (${moneyUsd(minBalance)}+)`, moneyUsd(Math.round(s.balance)), s.balance >= minBalance - 1e-9);
   if (positive(policy.maximumPayouts)) check('Payouts left', `${Math.max(0, policy.maximumPayouts - s.paidCount)} of ${policy.maximumPayouts}`, s.paidCount < policy.maximumPayouts);
   if (positive(policy.minimumElapsedHours) && s.lastPayout) {
-    const hours = Math.max(0, daysBetween(s.lastPayout, s.today)) * 24;
+    const hours = Math.max(0, daysBetween(s.lastPayout, date)) * 24;
     check(`Time since the last payout (${policy.minimumElapsedHours} h)`, `${hours} h`, hours >= policy.minimumElapsedHours);
   }
   const a = policy.availability || {};
-  const floor = a.kind === 'profit_above_balance_floor' && Number.isFinite(Number(a.balanceFloor)) ? Number(a.balanceFloor) : s.start;
+  const kept = !early && positive(a.laterBalanceFloor) ? a.laterBalanceFloor : a.balanceFloor;
+  const floor = a.kind === 'profit_above_balance_floor' && Number.isFinite(Number(kept)) ? Number(kept) : s.start;
   let max = (Math.max(0, s.balance - floor) * (Number(a.requestPercent) || 100)) / 100;
   const m = policy.maximumRequest || { kind: 'none' };
-  const cap = m.kind === 'fixed' ? Number(m.amount) : m.kind === 'schedule' ? nthOf(m.amounts, nth, m.repeatLast) : m.kind === 'first_fixed_then_none' && nth === 1 ? Number(m.amount) : null;
+  let cap = m.kind === 'fixed' ? Number(m.amount) : m.kind === 'schedule' ? nthOf(m.amounts, nth, m.repeatLast) : m.kind === 'first_fixed_then_none' && nth === 1 ? Number(m.amount) : null;
+  if (cap === null && m.kind === 'schedule' && positive(m.thenPercentOfProfit)) cap = (Math.max(0, s.balance - s.start) * m.thenPercentOfProfit) / 100;
   if (Number.isFinite(cap) && cap !== null) max = Math.min(max, cap);
   if (positive(policy.newProfitPercentOfRequest)) max = Math.min(max, (Math.max(0, cycleNet) * 100) / policy.newProfitPercentOfRequest);
   max = Math.floor(max * 100) / 100;
@@ -253,7 +372,11 @@ function payoutCheck(policy, s) {
   const ps = policy.profitSplit || {};
   const scheduled = Array.isArray(ps.schedule) && ps.schedule.length ? Number(nthOf(ps.schedule, nth, true)) : NaN; // a split that rises with the payout number (Phidias Premium)
   const split = Number.isFinite(scheduled) ? scheduled : Number.isFinite(Number(ps.percent)) ? Number(ps.percent) : 100;
-  return { eligible: checks.every((x) => x.ok), checks, max, min, cap: Number.isFinite(cap) ? cap : null, split, nth, cycleStart: s.cycleStart, cycleNet, floor, policy };
+  const pc = { eligible: checks.every((x) => x.ok), checks, max, min, cap: Number.isFinite(cap) ? cap : null, split, nth, cycleStart: s.cycleStart, cycleNet, floor, policy, today: s.today };
+  if (positive(ps.firstAmount)) { pc.paidTotal = s.paidTotal || 0; pc.split = payoutShare(pc, 0); }
+  if (positive(policy.minimumBalance)) pc.minBalance = minBalance;
+  if (positive(policy.cappedPayouts) && nth <= policy.cappedPayouts) pc.capUnlisted = true; // the firm limits this payout too, by an amount that is not listed
+  return pc;
 }
 
 /** How far a funded account is from its next payout, from a payoutCheck() result and the balance now. `needBalance` is
@@ -265,7 +388,8 @@ function payoutProgress(payout, balance) {
   const p = payout.policy, share = (Number((p.availability || {}).requestPercent) || 100) / 100;
   const min = payout.min || 0, cycleNet = payout.cycleNet || 0, short = (want) => balance + Math.max(0, want - cycleNet);
   const wants = [payout.floor + (min || 0.01) / share];
-  if (positive(p.minimumBalance)) wants.push(p.minimumBalance);
+  const minBalance = payout.minBalance === undefined ? positive(p.minimumBalance) : payout.minBalance;
+  if (minBalance) wants.push(minBalance);
   const minCycle = p.minimumCycleProfitSchedule ? nthOf(p.minimumCycleProfitSchedule.amounts, payout.nth, p.minimumCycleProfitSchedule.repeatLast) : positive(p.minimumCycleProfit);
   // a threshold of a cent just means "be in profit": a condition to name, not money to put on the bar
   if (minCycle >= 1 && !(p.firstPayoutCycleProfitExempt && payout.nth === 1)) wants.push(short(minCycle));
@@ -289,17 +413,18 @@ function payoutNeedText(c, lang) {
 }
 
 /** Where an account stands against its step's rules, from its trades in order; null when it has no rules.
- *  The trading day is the trade's date, the same day the calendar and daily stats use. */
+ *  The trading day is the firm's (propDay): the New York session that opens at 18:00, not this computer's calendar date. */
 // A screen asks for an account's challenge state from every card, picker row and badge it draws: the answer is kept
 // with the list of trades it was worked out from (a fresh list is made for each draw), for that account, day, rules and
 // payouts. The object returned is shared: read it, never change it.
 const CHALLENGE_STATUS = new WeakMap();
-function challengeStatus(name, trades, accountInfo, today = isoDay(new Date()), payouts = payoutsSource()) {
+function challengeStatus(name, trades, accountInfo, today = dateNow(), payouts = payoutsSource()) {
   const info = (accountInfo && accountInfo[name]) || {};
   if (!info.rules) return null;
   let kept = CHALLENGE_STATUS.get(trades);
   if (!kept || kept.size !== trades.length) { kept = { size: trades.length, by: new Map() }; CHALLENGE_STATUS.set(trades, kept); }
-  const key = JSON.stringify([name, today, info, (payouts || []).filter((x) => x.account === name)]);
+  const zones = importZonesSource();
+  const key = JSON.stringify([name, today, today === dateNow() ? propToday() : '', info, (payouts || []).filter((x) => x.account === name), zones.importZoneFrom, zones.importZoneTo]);
   if (!kept.by.has(key)) kept.by.set(key, workChallengeStatus(name, trades, accountInfo, today, payouts));
   return kept.by.get(key);
 }
@@ -312,7 +437,14 @@ function workChallengeStatus(name, trades, accountInfo, today, payouts) {
   const lock = rules.lockAt !== null && rules.lockAt !== undefined && rules.lockAt !== '' && Number.isFinite(Number(rules.lockAt)) ? start + Number(rules.lockAt) : Infinity;
   let fixedLine = null; // where a payout locked the max loss
   const lineFrom = (high) => (maxLoss ? (fixedLine !== null ? fixedLine : Math.min(lock, high - maxLoss)) : -Infinity);
-  const list = accountTrades(trades, name);
+  const list = accountTrades(trades, name), cfd = cfdRules(rules), calendar = today;
+  const dayOf = list.map((t) => firmDay(t, cfd));
+  // "today" on this computer's calendar: the firm's day that is running (a CFD account's is the date)
+  if (today === dateNow() && !cfd && !(list.length && list[list.length - 1].market === 'cfd')) today = propToday();
+  list.forEach((t, i) => { if (t.date === today && dayOf[i] > today) today = dayOf[i]; }); // traded tonight: tonight's session is the day running
+  // a trade typed without a time stands at the start of its date, before the end of the session that began the evening before
+  const order = list.map((_, i) => i);
+  if (dayOf.some((d, i) => i && d < dayOf[i - 1])) order.sort((x, y) => (dayOf[x] < dayOf[y] ? -1 : dayOf[x] > dayOf[y] ? 1 : x - y));
   let balance = start, peak = start, eodPeak = start, line = lineFrom(start), day = null, dayPnl = 0, dayLimit = dailyLimitFor(rules, start, start, 0);
   let breachedOn = '', reason = '';
   const days = new Map(), softHits = [], oversize = [], reviewDays = [];
@@ -328,33 +460,37 @@ function workChallengeStatus(name, trades, accountInfo, today, payouts) {
       paidTotal += amount;
       lastPayout = x.date;
       if (after.balanceAction === 'reset_to_starting_balance') balance = start;
-      else balance -= amount;
+      else balance = toCent(balance - amount);
       if (after.drawdownAction === 'lock_at_balance') { fixedLine = lockedLine(start, after.drawdownFloor); line = fixedLine; }
       else if (after.drawdownAction === 'reset_from_starting_balance') { fixedLine = null; peak = eodPeak = balance; line = lineFrom(balance); }
       if (after.resetCycle !== false) cycleStart = addDays(x.date, 1);
       if (!breachedOn && maxLoss && balance <= line + 1e-9) { breachedOn = x.date; reason = 'a payout took it to the max loss'; }
     }
   };
-  for (const t of list) {
-    if (t.date !== day) {
+  for (const i of order) {
+    const t = list[i], tday = dayOf[i];
+    if (tday !== day) {
       closeDay();
       if (day !== null) eodPeak = Math.max(eodPeak, balance);
-      takePayouts(t.date);
-      day = t.date;
+      takePayouts(tday);
+      day = tday;
       dayPnl = 0;
       if (rules.drawdown === 'eod') line = lineFrom(eodPeak);
       dayLimit = dailyLimitFor(rules, start, balance, eodPeak - start);
     }
     const allowed = maxContractsFor(rules, balance - start);
-    if (allowed && contractsIn(t, rules) > allowed + 1e-9) oversize.push({ date: t.date, time: t.time, symbol: t.symbol, qty: t.qty, allowed });
+    const micros = overMicros(t, rules);
+    if (micros !== null) oversize.push({ date: t.date, time: t.time, symbol: t.symbol, qty: t.qty, allowed: micros, micros: positive(rules.microsOnly) });
+    else if (allowed && contractsIn(t, rules) > allowed + 1e-9) oversize.push({ date: t.date, time: t.time, symbol: t.symbol, qty: t.qty, allowed });
     const p = netPnl(t);
-    balance += p;
-    dayPnl += p;
-    days.set(t.date, (days.get(t.date) || 0) + p);
-    if (!breachedOn && maxLoss && balance <= line + 1e-9) { breachedOn = t.date; reason = 'hit the max loss'; }
+    balance = toCent(balance + p);
+    dayPnl = toCent(dayPnl + p);
+    days.set(tday, toCent((days.get(tday) || 0) + p));
+    if (!breachedOn && maxLoss && balance <= line + 1e-9) { breachedOn = tday; reason = 'hit the max loss'; }
     if (dayLimit && dayPnl <= -dayLimit + 1e-9) {
-      if (rules.dailyHard && !breachedOn) { breachedOn = t.date; reason = 'hit the daily loss limit'; }
-      else if (!rules.dailyHard && !softHits.includes(t.date)) softHits.push(t.date);
+      const hard = rules.dailyHard || (rules.dailyHardBelowStart && balance < start - 1e-9);
+      if (hard && !breachedOn) { breachedOn = tday; reason = 'hit the daily loss limit'; }
+      else if (!hard && !softHits.includes(tday)) softHits.push(tday);
     }
     if (rules.drawdown === 'intraday') { peak = Math.max(peak, balance); line = lineFrom(peak); }
   }
@@ -363,7 +499,7 @@ function workChallengeStatus(name, trades, accountInfo, today, payouts) {
   if (rules.drawdown === 'eod' && afterClose) { eodPeak = Math.max(eodPeak, balance); line = lineFrom(eodPeak); } // the line moves up after the close
   takePayouts(null);
   const todayLimit = day === today ? dayLimit : dailyLimitFor(rules, start, balance, Math.max(eodPeak, afterClose ? balance : eodPeak) - start);
-  const net = balance - start;
+  const net = toCent(balance - start);
   const dayValues = [...days.values()];
   const bestDay = dayValues.length ? Math.max(...dayValues) : 0;
   const share = net > 0 && bestDay > 0 ? (bestDay / net) * 100 : null;
@@ -371,21 +507,26 @@ function workChallengeStatus(name, trades, accountInfo, today, payouts) {
   const consistencyOk = !consistency || (share !== null && share <= consistencyLimit + 1e-9);
   const mp = rules.minProfitableDays && positive(rules.minProfitableDays.days) ? rules.minProfitableDays : null;
   const profitableDays = mp ? dayValues.filter((v) => v >= (Number(mp.minProfit) || 0.01)).length : null;
-  const todayPnl = days.get(today) || 0;
+  const todayPnl = days.get(today) || 0, dayCap = positive(rules.dailyProfitCap);
   const targetHit = !!target && net >= target - 1e-9;
   const daysOk = !minDays || days.size >= minDays;
   const profitableOk = !mp || profitableDays >= mp.days;
   return {
     rules, start, balance, net, target, progress: target ? net / target : null, targetHit,
     maxLoss, line: maxLoss ? line : null, room: maxLoss ? balance - line : null, drawdown: rules.drawdown || 'static',
-    dailyLoss: todayLimit, dailyHard: !!rules.dailyHard, todayPnl, todayRoom: todayLimit ? todayLimit + todayPnl : null, softHits,
+    dailyLoss: todayLimit, todayPnl,
+    // under dailyHardBelowStart: hard today when using up what is left of the limit would end under the start
+    dailyHard: !!rules.dailyHard || !!(rules.dailyHardBelowStart && todayLimit && balance - todayPnl - todayLimit < start - 1e-9), todayRoom: todayLimit ? todayLimit + todayPnl : null, softHits,
     daysTraded: days.size, minDays, daysOk, minProfitableDays: mp, profitableDays, profitableOk,
     bestDay, consistency, consistencyLimit, consistencyShare: share, consistencyOk,
-    maxContractsNow: maxContractsFor(rules, net), oversize, reviewDays,
-    lastTrade: list.length ? list[list.length - 1].date : '',
+    maxContractsNow: maxContractsFor(rules, net), oversize, reviewDays, microsOnly: positive(rules.microsOnly),
+    dailyProfitCap: dayCap, overCap: dayCap ? [...days].filter(([, v]) => v > dayCap + 1e-9).map(([d]) => d) : [],
+    ends: info.passed ? null : evaluationEnd(rules, info.bought, list.length ? list[0].date : '', calendar),
+    today, lastTrade: list.length ? list[list.length - 1].date : '',
+    lastDay: dayOf.reduce((x, y) => (y > x ? y : x), ''), // the firm's day of the latest trade
     breachedOn, reason, ready: !breachedOn && targetHit && daysOk && consistencyOk && profitableOk,
     payouts: paid, paidTotal, received: sum(paid.map(payoutReceived)),
-    payout: policy ? payoutCheck(policy, { start, balance, days, cycleStart, paidCount: paid.length, lastPayout, firstTrade: list.length ? list[0].date : '', today }) : null,
+    payout: policy ? payoutCheck(policy, { start, balance, days, cycleStart, paidCount: paid.length, paidTotal, lastPayout, firstTrade: list.length ? list[0].date : '', today, calendar }) : null,
   };
 }
 /** Plain-language lines for the rules a step has beyond the editable fields (in Vietnamese when the language is). */
@@ -393,37 +534,54 @@ function extraRuleLines(r) {
   const out = [], vi = LANG === 'vi';
   const say = (en, v) => (vi ? v : en);
   if (r.dailyAfter) out.push(say(`Daily loss limit becomes ${moneyUsd(r.dailyAfter.amount)} once profit reaches ${r.dailyAfter.profitPct}% of the account.`, `Giới hạn lỗ ngày thành ${moneyUsd(r.dailyAfter.amount)} khi lợi nhuận đạt ${r.dailyAfter.profitPct}% tài khoản.`));
+  if (r.dailyEndsAtLock && positive(r.dailyLoss)) out.push(say('The daily loss limit goes away for good once the max loss line stops.', 'Giới hạn lỗ ngày được bỏ hẳn khi mức max loss dừng lại.'));
   for (const t of r.dailyTiers || []) out.push(say(`Daily loss limit becomes ${moneyUsd(t.amount)} from ${moneyUsd(t.profit)} profit.`, `Giới hạn lỗ ngày thành ${moneyUsd(t.amount)} từ mức lãi ${moneyUsd(t.profit)}.`));
   if (r.dailyScale) out.push(say(`From a ${moneyUsd(r.dailyScale.atBalance)} balance, the daily loss limit is ${r.dailyScale.pctOfPeakProfit}% of the best end-of-day profit.`, `Từ số dư ${moneyUsd(r.dailyScale.atBalance)}, giới hạn lỗ ngày bằng ${r.dailyScale.pctOfPeakProfit}% lợi nhuận cuối ngày cao nhất.`));
   const contracts = (n) => say(`${n} contract${Number(n) === 1 ? '' : 's'}`, `${n} hợp đồng`);
   if (r.sizeTiers && r.sizeTiers.length) out.push(say(`Position size: ${contracts(r.initialContracts || r.maxContracts || '?')}, then ${r.sizeTiers.map((t) => `${t.max} from ${moneyUsd(t.profit)} profit`).join(', ')}.`, `Khối lượng: ${contracts(r.initialContracts || r.maxContracts || '?')}, rồi ${r.sizeTiers.map((t) => `${t.max} từ mức lãi ${moneyUsd(t.profit)}`).join(', ')}.`));
   if (positive(r.profitPerContract)) out.push(say(`Position size: ${contracts(r.initialContracts || 1)}, +1 per ${moneyUsd(r.profitPerContract)} profit${positive(r.maxContractsCap) ? `, up to ${r.maxContractsCap}` : ''}.`, `Khối lượng: ${contracts(r.initialContracts || 1)}, +1 cho mỗi ${moneyUsd(r.profitPerContract)} lãi${positive(r.maxContractsCap) ? `, tối đa ${r.maxContractsCap}` : ''}.`));
   if (positive(r.consistencyCushion)) out.push(say(`Consistency has a ${r.consistencyCushion}% cushion.`, `Consistency được nới thêm ${r.consistencyCushion}%.`));
+  if (positive(r.microsOnly)) out.push(say(`Micros only: ${r.microsOnly} at most, no minis.`, `Chỉ được dùng micro: tối đa ${r.microsOnly}, không được dùng mini.`));
+  if (positive(r.dailyProfitCap)) out.push(say(`At most ${moneyUsd(r.dailyProfitCap)} of profit counts in one day.`, `Mỗi ngày chỉ tính tối đa ${moneyUsd(r.dailyProfitCap)} tiền lãi.`));
+  if (positive(r.endsAfterDays)) out.push(say(`The evaluation ends ${r.endsAfterDays} calendar days after you buy it.`, `Bài đánh giá hết hạn sau ${r.endsAfterDays} ngày theo lịch kể từ ngày mua.`));
   if (positive(r.reviewDayProfit)) out.push(say(`A day above ${moneyUsd(r.reviewDayProfit)} profit triggers a live review.`, `Một ngày lãi trên ${moneyUsd(r.reviewDayProfit)} sẽ bị quỹ xét duyệt.`));
   if (positive(r.microsPerContract)) out.push(say(`${r.microsPerContract} micros count as 1 contract.`, `${r.microsPerContract} micro tính là 1 hợp đồng.`));
   return [...out, ...payoutRuleLines(payoutPolicyOf(r))];
 }
+/** The wait before a payout in words; '' when there is none. */
+function payoutCycleWords(c) {
+  const vi = LANG === 'vi', say = (en, v) => (vi ? v : en);
+  const kind = cycleKind(c), least = positive(c.minimumDailyProfit) ? moneyUsd(c.minimumDailyProfit) : '';
+  return kind === 'qualifying_days' ? say(`${c.days} winning days${least ? ` of ${least}+` : ''}`, `${c.days} ngày lãi${least ? ` từ ${least}` : ''}`)
+    : kind === 'trading_days' ? say(`${c.days} trading days${positive(c.winningDays) ? ` (${c.winningDays} of them winning${least ? `, ${least}+` : ''})` : ''}`,
+      `${c.days} ngày giao dịch${positive(c.winningDays) ? ` (trong đó ${c.winningDays} ngày lãi${least ? ` từ ${least}` : ''})` : ''}`)
+      : kind === 'calendar_days' ? say(`${c.days} days${c.anchor === 'first_trade' ? ' from the first trade' : ''}${positive(c.firstDays) ? ` (${c.firstDays} before the first payout)` : ''}`,
+        `${c.days} ngày${c.anchor === 'first_trade' ? ' kể từ lệnh đầu tiên' : ''}${positive(c.firstDays) ? ` (lần đầu ${c.firstDays} ngày)` : ''}`) : '';
+}
+/** Your share of a payout in words: 80%, or 100% of the first $25,000, then 90%. */
+const payoutShareWords = (ps) => (positive(ps.firstAmount) ? (LANG === 'vi' ? `${ps.percent}% của ${moneyUsd(ps.firstAmount)} đầu tiên, sau đó ${ps.thenPercent}%` : `${ps.percent}% of the first ${moneyUsd(ps.firstAmount)}, then ${ps.thenPercent}%`) : `${ps.percent}%`);
 /** A step's payout rules in words (in Vietnamese when the language is). The last line, when there is one, is what
  *  happens after a payout. */
 function payoutRuleLines(policy) {
   if (!policy) return [];
   const out = [], vi = LANG === 'vi';
   const say = (en, v) => (vi ? v : en);
-  const c = policy.cycle || {};
-  const cycle = c.kind === 'qualifying_days' ? say(`${c.days} winning days of ${moneyUsd(c.minimumDailyProfit || 0)}+`, `${c.days} ngày lãi từ ${moneyUsd(c.minimumDailyProfit || 0)}`)
-    : c.kind === 'trading_days' ? say(`${c.days} trading days`, `${c.days} ngày giao dịch`)
-      : c.kind === 'calendar_days' ? say(`${c.days} days${c.anchor === 'first_trade' ? ' from the first trade' : ''}`, `${c.days} ngày${c.anchor === 'first_trade' ? ' kể từ lệnh đầu tiên' : ''}`) : '';
+  const cycle = payoutCycleWords(policy.cycle || {});
   const pct = positive(policy.maxBestDayPercent) || (policy.maxBestDayPercentSchedule ? policy.maxBestDayPercentSchedule.percents.join('% / ') : null);
-  out.push(say(`Payouts: ${[cycle ? `${cycle} per payout` : 'no waiting days', pct ? `best day ${pct}% of the cycle's profit at most` : ''].filter(Boolean).join(', ')}.`,
-    `Payout: ${[cycle ? `${cycle} cho mỗi lần payout` : 'không cần chờ ngày', pct ? `ngày tốt nhất tối đa ${pct}% lợi nhuận của chu kỳ` : ''].filter(Boolean).join(', ')}.`));
+  const firstBest = positive(policy.bestDayPayouts);
+  out.push(say(`Payouts: ${[cycle ? `${cycle} per payout` : 'no waiting days', pct ? `best day ${pct}% of the cycle's profit at most${firstBest ? ` (first ${firstBest} payouts)` : ''}` : ''].filter(Boolean).join(', ')}.`,
+    `Payout: ${[cycle ? `${cycle} cho mỗi lần payout` : 'không cần chờ ngày', pct ? `ngày tốt nhất tối đa ${pct}% lợi nhuận của chu kỳ${firstBest ? ` (${firstBest} lần payout đầu)` : ''}` : ''].filter(Boolean).join(', ')}.`));
   const a = policy.availability || {};
   const m = policy.maximumRequest || {};
   const max = m.kind === 'fixed' ? say(`up to ${moneyUsd(m.amount)}`, `tối đa ${moneyUsd(m.amount)}`)
-    : m.kind === 'schedule' ? say(`up to ${m.amounts.map((x) => moneyUsd(x)).join(', ')}${m.repeatLast === false ? '' : ' (then the last)'}`, `tối đa ${m.amounts.map((x) => moneyUsd(x)).join(', ')}${m.repeatLast === false ? '' : ' (sau đó giữ mức cuối)'}`) : '';
+    : m.kind === 'schedule' ? say(`up to ${m.amounts.map((x) => moneyUsd(x)).join(', ')}${m.repeatLast !== false ? ' (then the last)' : positive(m.thenPercentOfProfit) ? `, then less than ${m.thenPercentOfProfit}% of the total profit` : ''}`, `tối đa ${m.amounts.map((x) => moneyUsd(x)).join(', ')}${m.repeatLast !== false ? ' (sau đó giữ mức cuối)' : positive(m.thenPercentOfProfit) ? `, sau đó dưới ${m.thenPercentOfProfit}% tổng lợi nhuận` : ''}`) : '';
   const above = a.kind === 'profit_above_balance_floor' ? say(`the profit above a ${moneyUsd(a.balanceFloor)} balance`, `phần lãi trên số dư ${moneyUsd(a.balanceFloor)}`) : say('the profit', 'lợi nhuận');
-  const share = policy.profitSplit ? policy.profitSplit.percent : 100;
-  out.push(say(`You can request ${a.requestPercent && a.requestPercent !== 100 ? `${a.requestPercent}% of ` : ''}${above}${max ? `, ${max}` : ''}${policy.minimumRequest ? `, ${moneyUsd(policy.minimumRequest)} minimum` : ''}; your share is ${share}%.`,
-    `Bạn có thể rút ${a.requestPercent && a.requestPercent !== 100 ? `${a.requestPercent}% ` : ''}${above}${max ? `, ${max}` : ''}${policy.minimumRequest ? `, tối thiểu ${moneyUsd(policy.minimumRequest)}` : ''}; bạn nhận ${share}%.`));
+  const share = payoutShareWords(policy.profitSplit || { percent: 100 });
+  out.push(say(`You can request ${a.requestPercent && a.requestPercent !== 100 ? `${a.requestPercent}% of ` : ''}${above}${max ? `, ${max}` : ''}${policy.minimumRequest ? `, ${moneyUsd(policy.minimumRequest)} minimum` : ''}; your share is ${share}.`,
+    `Bạn có thể rút ${a.requestPercent && a.requestPercent !== 100 ? `${a.requestPercent}% ` : ''}${above}${max ? `, ${max}` : ''}${policy.minimumRequest ? `, tối thiểu ${moneyUsd(policy.minimumRequest)}` : ''}; bạn nhận ${share}.`));
+  const needs = positive(policy.minimumBalance), firstNeeds = positive(policy.minimumBalancePayouts), later = positive(a.laterBalanceFloor), capped = positive(policy.cappedPayouts);
+  if (needs && firstNeeds) out.push(say(`The first ${firstNeeds} payouts need a ${moneyUsd(needs)} balance${later ? `; after those you can request the profit above ${moneyUsd(later)}` : ''}.`, `${firstNeeds} lần payout đầu cần số dư từ ${moneyUsd(needs)}${later ? `; sau đó được rút phần lãi trên ${moneyUsd(later)}` : ''}.`));
+  if (capped) out.push(say(`The firm also limits how much each of the first ${capped} payouts can be. That amount is not in the list: check the firm's page.`, `Quỹ còn giới hạn số tiền của mỗi lần trong ${capped} lần payout đầu. Mức đó chưa có trong danh sách: hãy xem trang của quỹ.`));
   const af = policy.afterPayout || {};
   const parts = [];
   if (af.balanceAction === 'reset_to_starting_balance') parts.push(say('the balance goes back to the start', 'số dư về lại mức ban đầu'));
@@ -442,27 +600,5 @@ function payoutRuleLines(policy) {
   }
   if (parts.length) out.push(say(`After a payout ${parts.join('; ')}.`, `Sau mỗi lần payout: ${parts.join('; ')}.`));
   return out;
-}
-
-function careerStats(trades, accounts, accountInfo, payouts) {
-  const st = computeStats(trades);
-  const pnl = trades.map(netPnl);
-  const days = [...dailyResults(trades)].map(([date, d]) => ({ date, pnl: d.pnl }));
-  const pick = (cmp) => days.reduce((best, d) => (best === null || cmp(d.pnl, best.pnl) ? d : best), null);
-  // a blown account is gone: it stays in the trade statistics, but its balance no longer counts as money you hold
-  const statuses = new Map(accounts.map((a) => [a, accountStatus(a, trades, accountInfo)]));
-  const blown = accounts.filter((a) => statuses.get(a).blown);
-  const passed = accounts.filter((a) => !statuses.get(a).blown && statuses.get(a).passed); // a passed stage is closed: its next stage holds the money
-  const balances = accounts.filter((a) => !blown.includes(a) && !passed.includes(a)).map((a) => accountBalance(a, trades, accountInfo, payouts)).filter(Boolean);
-  const paid = (payouts || []).filter((p) => accounts.includes(p.account));
-  return {
-    ...st,
-    bestDay: pick((a, b) => a > b), worstDay: pick((a, b) => a < b),
-    biggestWin: pnl.length ? Math.max(0, ...pnl) : 0, biggestLoss: pnl.length ? Math.min(0, ...pnl) : 0,
-    balance: balances.length ? sum(balances.map((b) => b.balance)) : null,
-    startBalance: sum(balances.map((b) => b.start)), balanceAccounts: balances.length, accounts: accounts.length,
-    payouts: sum(paid.map(payoutReceived)), payoutCount: paid.length,
-    blownAccounts: blown.length, passedAccounts: passed.length, activeAccounts: accounts.length - blown.length - passed.length,
-  };
 }
 

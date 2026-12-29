@@ -24,17 +24,17 @@ async function recordCanvasVideo(canvas, seconds, fps = 30) {
   const stopped = new Promise((resolve) => { rec.onstop = resolve; });
   const track = stream.getVideoTracks()[0];
   const mctx = mirror ? mirror.getContext('2d') : null;
-  const pump = setInterval(() => {
+  const pump = window.setInterval(() => {
     if (mctx) mctx.drawImage(canvas, 0, 0, mirror.width, mirror.height);
     if (track && typeof track.requestFrame === 'function') track.requestFrame();
   }, Math.max(16, Math.round(1000 / fps)));
   rec.start();
   try {
-    await new Promise((r) => setTimeout(r, seconds * 1000));
+    await new Promise((r) => window.setTimeout(r, seconds * 1000));
     rec.stop();
     await stopped;
   } finally {
-    clearInterval(pump);
+    window.clearInterval(pump);
     for (const t of stream.getTracks()) t.stop();
   }
   return { blob: new Blob(chunks, { type: mimeType }), ext: mimeType.includes('mp4') ? 'mp4' : 'webm' };

@@ -99,7 +99,7 @@ async function syncPhotoAccent(plugin) {
       const theme = themeOf(plugin.settings.theme);
       found = photoAccent(g.getImageData(0, 0, 64, 64).data, !theme || themeScheme(theme) !== 'light');
     }
-  } catch (e) { found = ''; }
+  } catch { found = ''; }
   if (token !== PHOTO_ACCENT_TOKEN || found === PHOTO_ACCENT) return;
   PHOTO_ACCENT = found;
   plugin.applyStyle();
@@ -137,14 +137,13 @@ async function syncWallTone(plugin) {
     if (!avg) return clear();
     // the wash over the picture: the theme's background at the dim strength, read the way wallpaperVeil reads it
     const probe = document.createElement('div');
-    probe.className = 'tvj-dashboard';
-    probe.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;visibility:hidden;pointer-events:none;background:none;background-color:var(--tvj-bg);';
+    probe.className = 'tvj-dashboard tvj-probe tvj-probe-ground';
     body.appendChild(probe);
     const veil = wallParseColor(getComputedStyle(probe).backgroundColor);
     probe.remove();
     // the theme's own text colour, read on body (the screen's own is what this flips)
     const textProbe = document.createElement('div');
-    textProbe.style.cssText = 'position:fixed;left:-9999px;top:0;visibility:hidden;pointer-events:none;color:var(--tvj-text);';
+    textProbe.className = 'tvj-probe tvj-probe-ink';
     body.appendChild(textProbe);
     const text = wallParseColor(getComputedStyle(textProbe).color);
     textProbe.remove();
@@ -156,5 +155,5 @@ async function syncWallTone(plugin) {
     WALL_TONE_LAST = { key, src: srcNow, avg, top };
     if (!ink && dim > 0 && wallTopTooBright(top, veil, dim, text)) { if (body.dataset.tvjWallTop !== 'bright') body.dataset.tvjWallTop = 'bright'; } else if (body.dataset.tvjWallTop !== undefined) delete body.dataset.tvjWallTop;
     if (ink) { if (body.dataset.tvjWallInk !== ink) body.dataset.tvjWallInk = ink; } else if (body.dataset.tvjWallInk !== undefined) delete body.dataset.tvjWallInk;
-  } catch (e) { clear(); }
+  } catch { clear(); }
 }

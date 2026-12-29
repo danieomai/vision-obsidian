@@ -16,8 +16,9 @@ function labRecentDays(trades, n = 10, by = 'day') {
     const key = by === 'week' ? labWeekStart(t.date) : t.date;
     const d = groups.get(key) || { day: key, net: 0, n: 0, wins: 0, losses: 0 };
     const p = netPnl(t);
-    d.net += p; d.n += 1;
-    if (p > 0) d.wins += 1; else if (p < 0) d.losses += 1;
+    d.net = toCent(d.net + p); d.n += 1;
+    const outcome = vcOutcome(p);
+    if (outcome === 'win') d.wins += 1; else if (outcome === 'loss') d.losses += 1;
     groups.set(key, d);
   }
   return [...groups.values()].sort((a, b) => (a.day < b.day ? -1 : 1)).slice(-n);
@@ -143,6 +144,7 @@ function labDaysHome(view, root, allItems, groups) {
 /** The Day/Week choice and the month Wrapped last opened used to live in the browser's storage; they live in the plugin's
  *  settings now. Moves what is there once (the newest seen wins; an old week key is replaced by a month key once one is stored), then clears it. */
 function labMigrate(plugin) {
+  if (plugin.fileMissing) return; // the settings are not here yet: moved another time
   try {
     const store = window.localStorage, s = plugin.settings;
     let changed = false;
@@ -155,5 +157,5 @@ function labMigrate(plugin) {
       keys.forEach((k) => store.removeItem(k));
     }
     if (changed) plugin.saveData(s);
-  } catch (e) { /* storage may be blocked: the settings' defaults stand */ }
+  } catch { /* storage may be blocked: the settings' defaults stand */ }
 }

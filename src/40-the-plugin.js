@@ -7,8 +7,11 @@ function decodeB64Bytes(b64) {
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out.buffer;
 }
+/** Takes a note, picture or folder away as the person chose in Obsidian (Files and links: Deleted files); before 1.6.6, to the computer's bin. */
+const toTrash = (app, file) => (app.fileManager && app.fileManager.trashFile ? app.fileManager.trashFile(file) : app.vault.trash(file, true));
+const pause = (ms) => new Promise((r) => window.setTimeout(r, ms));
 
-class TrueVisionJournalPlugin extends Plugin {
+class TrueVisionJournalPlugin extends ObsidianPlugin {
   async onload() {
     // start-up timing, for the diagnostics note: marks along the way, and every long task (50ms+) of the first seconds
     try {
@@ -17,25 +20,13 @@ class TrueVisionJournalPlugin extends Plugin {
       const po = new PerformanceObserver((l) => this.startupTasks.push(...l.getEntries().map((e) => [Math.round(e.startTime), Math.round(e.duration)])));
       po.observe({ type: 'longtask', buffered: true });
       window.setTimeout(() => po.disconnect(), 12000);
-    } catch (e) { /* no performance timeline */ }
-    // Vision and True Journal are two plugins: with both on they would fight over the same screens, so Vision steps aside
-    if (BUILD_LOOK === 'liquid' && SIBLING_ID && this.app.plugins && this.app.plugins.enabledPlugins && this.app.plugins.enabledPlugins.has(SIBLING_ID)) {
-      this.settings = Object.assign({}, DEFAULT_SETTINGS);
-      this.idle = true;
-      new Notice(tx('Vision and True Journal cannot run together. Turn True Journal off in Community plugins, then restart Obsidian.'), 12000);
-      return;
-    }
-    const saved = await this.loadData();
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, saved);
-    // a first install of Vision is plain black and white: 'auto' would paint the blue and violet washes behind every screen
-    if (!saved && BUILD_LOOK === 'liquid') this.settings.theme = 'liquidMidnight';
-    delete this.settings.homeLayout; // Home layout presets were removed: Home is one screen, an old saved choice is dropped
-    if (BUILD_LOOK) this.settings.uiLook = BUILD_LOOK; // this build is one look only
+    } catch { /* no performance timeline */ }
+    const saved = await this.loadSettings();
     this.loadMusicLast(); // the last song waits, paused, where the now-playing shows
     { const paintDock = () => this.paintDockMusic(); this.nowListeners = this.nowListeners || new Set(); this.nowListeners.add(paintDock); this.register(() => this.nowListeners.delete(paintDock)); }
-    // the look's switch on <body> goes on first of all: a screen drawn while the rest of start-up is still awaited (fonts,
+    // the plugin's mark on <body> goes on first of all: a screen drawn while the rest of start-up is still awaited (fonts,
     // the firm list) is then already Vision's, not a half-styled list
-    if (document.body.setAttribute) document.body.setAttribute('data-tvj-look', lookOf(this.settings));
+    if (document.body.setAttribute) document.body.setAttribute('data-tvj-look', 'liquid');
     // Apply motion choice before the intro runs (Windows reduced-motion / full-motion override).
     MOTION_CHOICE = ['full', 'light', 'reduced'].includes(this.settings.motion) ? this.settings.motion : 'auto';
     bodyClass('tvj-motion-full', MOTION_CHOICE === 'full');
@@ -43,21 +34,15 @@ class TrueVisionJournalPlugin extends Plugin {
     // The faces load side by side; the film starts as soon as they are ready.
     const fonts = this.loadFonts();
     await fonts;
-    if (BUILD_LOOK === 'liquid') playVisionIntro(this); // the start-up film, before any screen draws
-    if (BUILD_LOOK === 'classic' && /^liquid/.test(String(this.settings.theme))) this.settings.theme = DEFAULT_SETTINGS.theme; // a Vision theme means nothing in True Journal
-    // Neo (with Volt and Volt Chrome) is not in this build: a journal that used it opens as Vision
-    if (this.settings.uiLook === 'neo' || this.settings.uiLook === 'keycap') this.settings.uiLook = 'liquid';
-    this.settings.neoScheme = 'graphite';
+    if (!this.fileTrouble) playVisionIntro(this); // the start-up film, before any screen draws
     // the first paint of a cold start is already the framed Vision one: the saved layout says which tab was in front, so the frame
     // class goes on before any screen draws (the old last-time flag is only a fallback)
-    if (lookOf(this.settings) === 'liquid') {
-      try {
-        const w = JSON.parse(await this.app.vault.adapter.read(`${this.app.vault.configDir}/workspace.json`));
-        const find = (node) => (!node || typeof node !== 'object' ? null : node.id === w.active && node.state ? node.state.type : (Array.isArray(node.children) ? node.children.map(find).find(Boolean) : null) || null);
-        const type = find(w.main);
-        if (liquidFrameOn('liquid', type)) document.body.classList.add('tvj-lq-frame');
-      } catch (e) { /* no saved layout */ }
-    }
+    try {
+      const w = JSON.parse(await this.app.vault.adapter.read(`${this.app.vault.configDir}/workspace.json`));
+      const find = (node) => (!node || typeof node !== 'object' ? null : node.id === w.active && node.state ? node.state.type : (Array.isArray(node.children) ? node.children.map(find).find(Boolean) : null) || null);
+      const type = find(w.main);
+      if (liquidFrameOn(type)) document.body.classList.add('tvj-lq-frame');
+    } catch { /* no saved layout */ }
     await this.loadChallengeCatalog();
     this.source = 'own'; // 'own' or the folder of an imported package being reviewed
     this.applyLanguage();
@@ -77,28 +62,34 @@ class TrueVisionJournalPlugin extends Plugin {
       }
     }
     this.whenStyled();
-    this.registerEvent(this.app.workspace.on('css-change', () => this.applyGraphitePnl()));
+    this._lastObsScheme = obsidianScheme();
+    this.registerEvent(this.app.workspace.on('css-change', () => {
+      const nextScheme = obsidianScheme();
+      if (nextScheme !== this._lastObsScheme) {
+        this._lastObsScheme = nextScheme;
+        this.applyStyle();
+      }
+    }));
+    // Settings opens in its own window: carry the true look into it the moment it opens
+    this.registerEvent(this.app.workspace.on('window-open', () => this.mirrorToPopouts()));
+    const settings = this.app.setting;
+    if (settings && typeof settings.open === 'function') {
+      const open = settings.open;
+      settings.open = (...args) => { const out = open.apply(settings, args); this.mirrorToPopouts(); window.setTimeout(() => this.mirrorToPopouts(), 150); return out; };
+      this.register(() => { settings.open = open; });
+    }
     watchKeyboard(this); // phones: keep what you type in, and Save, above the keyboard
     watchSelects(this); // every dropdown becomes a pill that opens a sheet
-    CARD_CHIP = (this.settings.cardShow || {}).chip !== false;
-    COPY_SHOW = { names: (this.settings.cardShow || {}).copyNames === true, balances: (this.settings.cardShow || {}).copyBalances !== false };
     payoutsSource = () => this.settings.payouts || [];
+    importZonesSource = () => this.settings;
     demoAccountsNow = () => demoAccountsOf(this.settings.accountInfo);
-    // the studio flex designs wear your rank's colour, as the original designs do
-    STUDIO_TINT = () => { try { if (isLiquid()) return ''; const r = this.ownRank(); return r && r.ranked ? r.color : ''; } catch (e) { return ''; } };
     breachedAccountsNow = () => this.breachedAccounts();
-    // the Copy desk card shows each account's balance
-    cardBalances = () => {
-      const all = this.getTrades().map((x) => x.trade), out = {};
-      for (const a of this.allAccounts(all)) { const b = accountBalance(a, all, this.settings.accountInfo, this.settings.payouts); if (b) out[a] = b.balance; }
-      return out;
-    };
     // a bundled background is read straight from the plugin's folder, so it can show at once, before the vault is listed;
-    // and the Liquid frame is put back the way it was last time, so the first paint is already the finished one
+    // and the three-column frame is put back the way it was last time, so the first paint is already the finished one
     if (wallPresetKey(this.settings.wallpaperPreset)) this.applyWallpaper();
-    try { if (lookOf(this.settings) === 'liquid' && window.localStorage.getItem('tvj-lq-frame') === '1') document.body.classList.add('tvj-lq-frame'); } catch (e) { /* no storage */ }
+    try { if (window.localStorage.getItem('tvj-lq-frame') === '1') document.body.classList.add('tvj-lq-frame'); } catch { /* no storage */ }
     this.app.workspace.onLayoutReady(() => this.applyWallpaper()); // the vault's files are listed by then
-    watchPopouts(this); // a page in its own window wears the same look and fonts as the main one
+    watchPopouts(this); // a page in its own window wears the same theme and fonts as the main one
     // a background video follows the screens: opened, closed, moved or brought to the front (a moment later, once a
     // new screen has drawn itself)
     // (the liquid metal background follows them the same way)
@@ -107,6 +98,7 @@ class TrueVisionJournalPlugin extends Plugin {
     this.registerEvent(this.app.workspace.on('layout-change', syncVideos));
     this.registerEvent(this.app.workspace.on('active-leaf-change', syncVideos));
     this.registerDomEvent(document, 'visibilitychange', syncVideos);
+    this.registerDomEvent(document, 'visibilitychange', () => this.noticeQuietFile()); // a settings file that came without a word is read when Obsidian is left or comes back
     // how far a screen has scrolled, 0 at the top to 1 after 48px: a fade under the header can follow it,
     // so it phases in and out with the page. It is set on the header, the one place that reads it, and only when it
     // changes: set on the screen it restyled the whole screen at every step of a scroll (felt most on a phone).
@@ -140,27 +132,26 @@ class TrueVisionJournalPlugin extends Plugin {
         breakerWait = window.setTimeout(() => this.checkBreaker(), 1500);
       }));
       this.app.workspace.onLayoutReady(() => window.setTimeout(() => this.checkBreaker(), 2000));
-      BRAND = 'TRUE JOURNAL';
       // the card pictures are not needed to start Obsidian: read them once the workspace is up
-      this.rankArtLoading = this.loadRankArt();
       this.app.workspace.onLayoutReady(() => window.setTimeout(() => this.loadBundledArt().catch(() => {}), 500));
     }
-    // command names: Vision says "Open <Screen>" with the screen names from its own navigation; Classic keeps its wording.
-    // Classic-only screens (lobby, trophies, gym, landscape) stay out of Vision's command palette.
-    const lqLook = lookOf(this.settings) === 'liquid';
-    const named = (classic, vision) => tx(lqLook ? vision : classic);
-    const classicOnly = (run) => (checking) => { if (isLiquid()) return false; if (!checking) run(); return true; };
-    this.addCommand({ id: 'style', name: named('Style: theme and colours', 'Style'), callback: () => this.openStyle() });
-    const visionOnly = (run) => (checking) => { if (BUILD_LOOK !== 'liquid') return false; if (!checking) run(); return true; };
-    this.addCommand({ id: 'replay-intro', name: labSay('Replay intro', 'Phát lại phần mở đầu'), checkCallback: visionOnly(() => playVisionIntro(this, { replay: true })) });
-    this.addCommand({ id: 'intro-style', name: labSay('Intro style', 'Kiểu mở đầu'), checkCallback: visionOnly(() => new IntroStyleModal(this.app, this).open()) });
-    this.addCommand({ id: 'share-profile', name: tx('Share profile'), callback: () => new ShareStatsModal(this.app, this).open() });
+    // command names say "Open <Screen>", with the screen names from the top bar
     const devOnly = (run) => (checking) => { if (!this.settings.developerTools) return false; if (!checking) run(); return true; }; // developer tools stay out of the palette unless Settings turns them on
+    this.addCommand({ id: 'mesh-drift', name: labSay('Mesh drift background (test)', 'Nền Mesh drift (thử)'), checkCallback: devOnly(() => this.toggleMeshDrift('mesh')) });
+    this.addCommand({ id: 'shader-colours', name: labSay('Shader colours (test)', 'Màu nền shader (thử)'), checkCallback: devOnly(() => new ShaderColoursModal(this.app, this).open()) });
+    this.addCommand({ id: 'fluted-glass', name: labSay('Fluted Glass background (test)', 'Nền Fluted Glass (thử)'), checkCallback: devOnly(() => this.toggleMeshDrift('fluted')) });
+    this.app.workspace.onLayoutReady(() => { if (this.settings.meshDrift) this.setMeshDrift(this.settings.meshDrift === true ? 'mesh' : this.settings.meshDrift); });
+    this.addCommand({ id: 'style', name: tx('Style'), callback: () => this.openStyle() });
+    this.addCommand({ id: 'toggle-color-mode', name: tx('Toggle light / dark mode'), callback: () => this.toggleColorMode() });
+    this.addCommand({ id: 'color-mode-auto', name: tx('Follow Obsidian light / dark mode'), callback: () => this.setColorMode('auto') });
+    this.addCommand({ id: 'replay-intro', name: labSay('Replay intro', 'Phát lại phần mở đầu'), callback: () => playVisionIntro(this, { replay: true }) });
+    this.addCommand({ id: 'intro-style', name: labSay('Intro style', 'Kiểu mở đầu'), callback: () => new IntroStyleModal(this.app, this).open() });
+    this.addCommand({ id: 'share-profile', name: tx('Share profile'), callback: () => new ShareStatsModal(this.app, this).open() });
     this.addCommand({ id: 'screen-diagnostics-later', name: tx('Write screen diagnostics in 8 seconds'), checkCallback: devOnly(() => { notify(tx('Open the screen you want checked now. The note is written in 8 seconds.')); window.setTimeout(() => writeScreenDiagnostics(this), 8000); }) });
     this.addCommand({ id: 'screen-diagnostics', name: tx('Write screen diagnostics'), checkCallback: devOnly(() => writeScreenDiagnostics(this)) });
     this.addCommand({ id: 'risk-circuit-breaker', name: tx('Risk circuit breaker'), callback: () => new BreakerSettingsModal(this.app, this).open() });
     // on a computer: Obsidian's own phone emulation, to see the journal as it looks on a phone (run it again to go back)
-    this.addCommand({ id: 'phone-preview', name: named('Preview the phone layout (on / off)', 'Preview phone layout'), checkCallback: (checking) => {
+    this.addCommand({ id: 'phone-preview', name: tx('Preview phone layout'), checkCallback: (checking) => {
       if (!this.settings.developerTools || typeof this.app.emulateMobile !== 'function') return false;
       if (!checking) this.app.emulateMobile(!this.app.isMobile);
       return true;
@@ -168,70 +159,37 @@ class TrueVisionJournalPlugin extends Plugin {
     if (typeof visionShell === 'function') visionShell(this); // 38h: the Vision motion layer
     this.registerView(VIEW_TYPE, (leaf) => new DashboardView(leaf, this));
     this.registerView(JOURNAL_VIEW_TYPE, (leaf) => new JournalView(leaf, this));
-    // Gym, Lobby and Trophies are Classic screens: Vision does not register them, and closes a tab an old layout saved
-    if (lqLook) this.app.workspace.onLayoutReady(() => [GYM_VIEW_TYPE, LOBBY_VIEW_TYPE, TROPHY_VIEW_TYPE].forEach((type) => this.app.workspace.detachLeavesOfType(type)));
-    else {
-      this.registerView(GYM_VIEW_TYPE, (leaf) => new GymView(leaf, this));
-      this.registerView(LOBBY_VIEW_TYPE, (leaf) => new LobbyView(leaf, this));
-      this.registerView(TROPHY_VIEW_TYPE, (leaf) => new TrophyView(leaf, this));
-    }
+    // Screens Vision no longer has (gym, lobby, trophies, Nhẫn, Mở hòm): close a tab an old layout saved
+    this.app.workspace.onLayoutReady(() => [GYM_VIEW_TYPE, LOBBY_VIEW_TYPE, TROPHY_VIEW_TYPE, NHAN_VIEW_TYPE, HOM_VIEW_TYPE].forEach((type) => this.app.workspace.detachLeavesOfType(type)));
     this.registerView(LESSONS_VIEW_TYPE, (leaf) => new LessonsView(leaf, this));
-    this.registerView(NHAN_VIEW_TYPE, (leaf) => new NhanView(leaf, this));
-    this.registerView(HOM_VIEW_TYPE, (leaf) => new HomView(leaf, this));
-    this.addCommand({ id: 'open-hom', name: tx('Open a study case'), checkCallback: classicOnly(() => this.openView(HOM_VIEW_TYPE)) });
-    this.addCommand({ id: 'open-nhan', name: tx('Nhẫn: practise patience'), checkCallback: classicOnly(() => this.openView(NHAN_VIEW_TYPE)) });
-    this.addCommand({ id: 'open-lessons', name: named('Open lessons (study notes drawn in Excalidraw)', 'Open Study'), callback: () => this.openView(LESSONS_VIEW_TYPE) });
-    // the lobby's certificates are kept by path: they follow a file (or its folder) that is renamed or moved
-    this.registerEvent(this.app.vault.on('rename', (file, before) => {
-      const list = this.settings.certificates;
-      if (!Array.isArray(list) || !list.some((p) => p === before || p.startsWith(`${before}/`))) return;
-      this.settings.certificates = list.map((p) => (p === before || p.startsWith(`${before}/`) ? file.path + p.slice(before.length) : p));
-      this.saveData(this.settings);
-    }));
-    // a lesson's study mark is kept by its path: it follows the note when it (or its folder) is renamed
-    this.registerEvent(this.app.vault.on('rename', (file, before) => {
-      const marks = this.settings.lessonStatus || {};
-      let changed = false;
-      for (const path of Object.keys(marks)) {
-        if (path !== before && !path.startsWith(`${before}/`)) continue;
-        marks[file.path + path.slice(before.length)] = marks[path];
-        delete marks[path];
-        changed = true;
-      }
-      if (changed) this.saveData(this.settings);
-    }));
+    this.addCommand({ id: 'open-lessons', name: tx('Open Study'), callback: () => this.openView(LESSONS_VIEW_TYPE) });
+    this.registerEvent(this.app.vault.on('rename', (file, before) => this.followRename(file, before)));
     this.registerView(ACCOUNTS_VIEW_TYPE, (leaf) => new AccountsView(leaf, this));
     this.registerView(MUSIC_VIEW_TYPE, (leaf) => new MusicView(leaf, this));
     this.registerView(TV_VIEW_TYPE, (leaf) => new TrueVisionView(leaf, this));
-    this.addCommand({ id: 'open-truevision', name: named('Open TrueVision levels', 'Open TrueVision'), callback: () => this.openView(TV_VIEW_TYPE) });
-    this.addCommand({ id: 'open-music', name: named('Open the Music pane', 'Open Music'), callback: () => this.openView(MUSIC_VIEW_TYPE) });
+    this.addCommand({ id: 'open-truevision', name: tx('Open TrueVision'), callback: () => this.openView(TV_VIEW_TYPE) });
+    this.addCommand({ id: 'open-music', name: tx('Open Music'), callback: () => this.openView(MUSIC_VIEW_TYPE) });
     this.addCommand({ id: 'music-toggle', name: tx('Play or pause the music'), callback: () => this.toggleMusic() });
     this.addCommand({ id: 'music-next', name: tx('Next song'), callback: () => this.stepMusic(1) });
     this.addCommand({ id: 'music-previous', name: tx('Previous song'), callback: () => this.stepMusic(-1) });
-    this.addCommand({ id: 'open-accounts', name: named('Open accounts (challenges and rules)', 'Open Accounts'), callback: () => this.openView(ACCOUNTS_VIEW_TYPE) });
-    this.addCommand({ id: 'open-trophies', name: tx('Open the trophy room'), checkCallback: classicOnly(() => this.openView(TROPHY_VIEW_TYPE)) });
-    this.addCommand({ id: 'open-lobby', name: tx('Open lobby (profile and rank)'), checkCallback: classicOnly(() => this.openView(LOBBY_VIEW_TYPE)) });
+    this.addCommand({ id: 'open-accounts', name: tx('Open Accounts'), callback: () => this.openView(ACCOUNTS_VIEW_TYPE) });
     this.registerView(LOGIC_VIEW_TYPE, (leaf) => new LogicView(leaf, this));
-    this.addCommand({ id: 'share', name: named('Share for review: export or import a package', 'Share for review'), callback: () => new PackageModal(this.app, this).open() });
+    this.addCommand({ id: 'share', name: tx('Share for review'), callback: () => new PackageModal(this.app, this).open() });
     this.addCommand({ id: 'import-true-journal', name: tx('Import from True Journal'), callback: () => new ImportTrueJournalModal(this.app, this).open() });
     this.addCommand({ id: 'import-csv', name: tx('Import trades'), callback: () => this.openOnce('import', () => new ImportCsvModal(this.app, this)) }); // id kept for hotkeys
-    this.addCommand({ id: 'combine-pyramids', name: named('Combine trades (pyramid entries, partial exits)', 'Combine trades'), callback: () => new PyramidModal(this.app, this).open() });
-    this.addCommand({ id: 'open-gym', name: tx('Open gym tracking'), checkCallback: classicOnly(() => this.openView(GYM_VIEW_TYPE)) });
-    this.addCommand({ id: 'log-gym', name: tx('Log a gym session'), checkCallback: classicOnly(() => new LogGymModal(this.app, this).open()) });
-    this.addCommand({ id: 'open-logic', name: named('Open logic tree', 'Open Strategy'), callback: () => this.openView(LOGIC_VIEW_TYPE) });
+    this.addCommand({ id: 'combine-pyramids', name: tx('Combine trades'), callback: () => new PyramidModal(this.app, this).open() });
+    this.addCommand({ id: 'open-logic', name: tx('Open Strategy'), callback: () => this.openView(LOGIC_VIEW_TYPE) });
     // Quick access, one click each, to the two places used all day: the dashboard and the journal (trade list).
     // Review and flex card live inside them. The ribbon gets two icons; the status bar gets the same two with text.
-    // the look may already have picked its mark (Volt Chrome's Halo) before this point, so register that one, not the plain TJ
-    const [markPlain, markStarred] = JOURNAL_MARKS[this.markScheme] || JOURNAL_MARKS.classic;
-    addIcon(ICON_ID, markPlain);
-    addIcon(ICON_STAR_ID, markStarred);
+    addIcon(ICON_ID, ICON_SVG);
+    addIcon(ICON_STAR_ID, ICON_STAR_SVG);
     const openJournal = () => this.openView(JOURNAL_VIEW_TYPE);
     this.ribbonMark = this.addRibbonIcon(ICON_ID, tx('Vision: Dashboard'), () => this.openDashboard());
     this.ribbons = [[this.ribbonMark, 'Vision: Dashboard'], [this.addRibbonIcon('notebook-pen', tx('Vision: Journal'), openJournal), 'Vision: Journal']];
-    this.addCommand({ id: 'open-journal', name: named('Open journal (trade list)', 'Open Journal'), callback: openJournal });
+    this.addCommand({ id: 'open-journal', name: tx('Open Journal'), callback: openJournal });
     this.addCommand({
       id: 'open-chart',
-      name: named('Draw / open chart for this trade note (Excalidraw)', 'Draw chart for this trade'),
+      name: tx('Draw chart for this trade'),
       checkCallback: (checking) => {
         const file = this.app.workspace.getActiveFile();
         const cache = file && this.app.metadataCache.getFileCache(file);
@@ -249,32 +207,27 @@ class TrueVisionJournalPlugin extends Plugin {
       el.addEventListener('click', run);
     };
     quick(ICON_ID, tx('Dashboard'), tx('Vision: Dashboard'), () => this.openDashboard());
-    quick('notebook-pen', tx('Journal'), tx('Vision: Journal'), openJournal);
-    this.addCommand({ id: 'tour', name: tx('Take the tour'), checkCallback: classicOnly(() => this.startTour()) });
     this.addCommand({ id: 'month-card', name: tx('Month card'), callback: () => new MonthCardModal(this.app, this).open() });
     this.addCommand({ id: 'share-trade', name: tx('Share trade'), callback: () => shareTradeNow(this) });
     this.addCommand({ id: 'hide-money', name: tx('Hide or show P&L'), callback: () => this.toggleHideMoney() });
     this.addCommand({ id: 'profile', name: tx('Profile'), callback: () => new ProfileModal(this.app, this).open() });
-    this.addCommand({ id: 'flex-card', name: tx(isLiquid() ? 'Share day' : 'Flex card'), callback: () => (isLiquid() ? new PeriodCardModal(this.app, this, this.todayScope(), isoDay(new Date()), 'day') : new FlexCardModal(this.app, this)).open() });
-    if (BUILD_LOOK === 'liquid' || isLiquid()) {
-      this.addCommand({ id: 'open-analytics', name: tx('Open Analytics'), callback: () => this.openDashboardTab('analytics') });
-      this.addCommand({ id: 'open-calendar', name: tx('Open Calendar'), callback: () => this.openDashboardTab('calendar') });
-    }
-    this.addCommand({ id: 'open-dashboard', name: named('Open dashboard', 'Open Dashboard'), callback: () => this.openDashboard() });
-    if (BUILD_LOOK === 'liquid' || isLiquid()) this.addCommand({ id: 'vision-palette', name: tx('Jump or do'), callback: () => new VisionPalette(this.app, this).open() });
+    this.addCommand({ id: 'flex-card', name: tx('Share day'), callback: () => (new PeriodCardModal(this.app, this, this.todayScope(), sessionNow(this).day, 'day')).open() });
+    this.addCommand({ id: 'open-analytics', name: tx('Open Analytics'), callback: () => this.openDashboardTab('analytics') });
+    this.addCommand({ id: 'open-calendar', name: tx('Open Calendar'), callback: () => this.openDashboardTab('calendar') });
+    this.addCommand({ id: 'open-dashboard', name: tx('Open Dashboard'), callback: () => this.openDashboard() });
+    this.addCommand({ id: 'vision-palette', name: tx('Jump or do'), callback: () => new VisionPalette(this.app, this).open() });
     this.addCommand({ id: 'new-trade', name: tx('New trade'), callback: () => this.openOnce('new-trade', () => new NewTradeModal(this.app, this)) });
-    this.addCommand({ id: 'open-landscape', name: tx('Open the trading landscape'), checkCallback: classicOnly(() => new LandscapeModal(this.app, this, this.getTrades().map((x) => x.trade)).open()) });
     this.addCommand({ id: 'review-trade', name: tx('Review a trade'), callback: () => this.openOnce('review-trade', () => new PendingTradeSuggest(this.app, this)) });
     this.addCommand({
       id: 'download-video',
-      name: named('Download video (TikTok / YouTube)', 'Download video'),
+      name: tx('Download video'),
       callback: async () => {
         const clip = (await navigator.clipboard.readText().catch(() => '')).trim();
         new VideoModal(this.app, this, isVideoUrl(clip) ? clip : '').open();
       },
     });
     this.registerView(SIDEBAR_VIEW_TYPE, (leaf) => new SidebarView(leaf, this));
-    this.addCommand({ id: 'open-side-panel', name: named('Open the side panel', 'Open Vision'), callback: () => this.openSidebar() });
+    this.addCommand({ id: 'open-side-panel', name: tx('Open Vision'), callback: () => this.openSidebar() });
     this.ribbons.push([this.addRibbonIcon('panel-left', tx('Vision'), () => this.openSidebar()), 'Vision']);
     // the first time, the panel is put in the left sidebar; after that it stays wherever you move or close it
     this.app.workspace.onLayoutReady(() => { if (!this.settings.sidePanelAdded) this.openSidebar(); });
@@ -283,45 +236,48 @@ class TrueVisionJournalPlugin extends Plugin {
     this.registerEvent(this.app.workspace.on('file-open', () => decorate()));
     this.registerEvent(this.app.workspace.on('layout-change', () => decorate()));
     this.registerEvent(this.app.workspace.on('active-leaf-change', () => decorate()));
-    // Liquid: the three-column glass frame follows what the main area shows
+    // the three-column glass frame follows what the main area shows
     this.registerEvent(this.app.workspace.on('layout-change', () => this.frameLiquid()));
     this.registerEvent(this.app.workspace.on('active-leaf-change', () => this.frameLiquid()));
     // Vision's Home draws the Getting Started list from settings: coming back to it after a change elsewhere (Settings, setup) redraws it once
     this.registerEvent(this.app.workspace.on('active-leaf-change', (leaf) => {
       const view = leaf && leaf.view;
-      if (!(isLiquid() && view instanceof DashboardView) || !view.render) return;
+      if (!(view instanceof DashboardView) || !view.render) return;
       const sig = startItems(this.settings, this.getTrades().length).map((i) => (i.done ? 1 : 0)).join('');
       if (this.startSig !== undefined && this.startSig !== sig) softRender(view); // in place: Home is not replayed from its entrance
     }));
-    this.register(() => { document.body.classList.remove('tvj-lq-frame'); this.liquidDock(false); this.syncEdge(false); this.syncIslandWordmark(false); });
+    this.register(() => { document.body.classList.remove('tvj-lq-frame'); this.liquidDock(false); this.syncEdge(false); this.syncIslandWordmark(false); this.syncPhoneBars(false); MONO_DOTS.forEach((off) => off()); });
     this.addCommand({ id: 'edge-hide', name: tx('Hide or show Obsidian\'s bars'), callback: () => this.toggleEdgeHide() });
     if (typeof document !== 'undefined' && this.registerDomEvent) {
       this.registerDomEvent(document, 'mousemove', (e) => this.edgePointer(e.clientX, e.clientY, e.buttons > 0));
       // the window's drag areas and traffic lights report the pointer as gone: up there, what is out stays out
       this.registerDomEvent(document, 'mouseleave', (e) => { if (!(e.clientY < 80 && /\btvj-edge-(top|left|right)\b/.test(document.body.className))) this.edgePointer(window.innerWidth / 2, window.innerHeight, false); });
     }
-    this.app.workspace.onLayoutReady(() => { try { performance.mark('vision:layout-ready'); window.requestAnimationFrame(() => window.requestAnimationFrame(() => performance.mark('vision:first-frame'))); } catch (e) { /* no marks */ } this.frameLiquid(); });
+    this.registerEvent(this.app.workspace.on('resize', () => this.syncEdge(true))); // a window made small gets its bars back
+    this.watchSettings();
+    this.app.workspace.onLayoutReady(() => { try { performance.mark('vision:layout-ready'); window.requestAnimationFrame(() => window.requestAnimationFrame(() => performance.mark('vision:first-frame'))); } catch { /* no marks */ } this.frameLiquid(); });
     this.registerEvent(this.app.metadataCache.on('changed', (file) => decorate(file)));
     this.app.workspace.onLayoutReady(() => decorate());
     this.register(() => this.decorateTradeNotes(null, true));
     // the today panel: the same, in the right sidebar
     this.registerView(GLANCE_VIEW_TYPE, (leaf) => new GlanceView(leaf, this));
-    this.addCommand({ id: 'open-today-panel', name: named('Open the today panel', 'Open Session'), callback: () => this.openTodayPanel() });
+    this.addCommand({ id: 'open-today-panel', name: tx('Open Session'), callback: () => this.openTodayPanel() });
     this.app.workspace.onLayoutReady(() => { if (!this.settings.todayPanelAdded) this.openTodayPanel(); });
     // Vision on a phone: the side panels are drawers, and Obsidian builds a deferred leaf only once it is fully shown,
     // so a half-open swipe showed an empty drawer. Build both panels up front.
     this.app.workspace.onLayoutReady(() => window.setTimeout(() => {
-      if (!this.app.isMobile || !isLiquid()) return;
-      for (const type of [SIDEBAR_VIEW_TYPE, GLANCE_VIEW_TYPE]) for (const leaf of this.app.workspace.getLeavesOfType(type)) { try { leaf.loadIfDeferred?.(); } catch (e) { /* older Obsidian */ } }
+      if (!this.app.isMobile) return;
+      for (const type of [SIDEBAR_VIEW_TYPE, GLANCE_VIEW_TYPE]) for (const leaf of this.app.workspace.getLeavesOfType(type)) { try { leaf.loadIfDeferred?.(); } catch { /* older Obsidian */ } }
     }, 600));
     // trade notes from before the links (an update from an older version): linked to their day and account, once
-    this.app.workspace.onLayoutReady(() => window.setTimeout(() => this.linkOldTrades().then(() => this.linkOldGym()).catch(() => {}), 4000));
+    // (not after a settings file that was broken or not here yet: the journal folder in it is not known then)
+    this.app.workspace.onLayoutReady(() => window.setTimeout(() => { if (['ok', 'first'].includes(this.settingsRead)) this.linkOldTrades().catch(() => {}); }, 4000));
+    this.app.workspace.onLayoutReady(() => this.afterStart());
     // a first install (no settings saved yet, no trades in the vault): the welcome guide, once
-    if (!saved) this.app.workspace.onLayoutReady(() => window.setTimeout(() => {
-      if (!this.settings.guideShown && !this.getTrades(null, true).length) { if (BUILD_LOOK === 'liquid' || isLiquid()) new VisionSetup(this).open(); else new WelcomeGuideModal(this.app, this).open(); }
+    if (!saved && this.settingsRead === 'first') this.app.workspace.onLayoutReady(() => window.setTimeout(() => {
+      this.welcome();
     }, 1200));
     this.addCommand({ id: 'vision-setup', name: tx('Set up Vision'), callback: () => new VisionSetup(this).open() });
-    this.addCommand({ id: 'welcome-guide', name: tx('Show the welcome guide'), checkCallback: classicOnly(() => new WelcomeGuideModal(this.app, this).open()) });
     // this week's economic calendar, once a day (see calendar())
     this.app.workspace.onLayoutReady(() => window.setTimeout(() => { if (!this.settings.lobbyCalendarHidden) this.calendar(); }, 2000));
     this.addSettingTab(new JournalSettingTab(this.app, this));
@@ -342,7 +298,7 @@ class TrueVisionJournalPlugin extends Plugin {
     }
     workspace.revealLeaf(leaf);
   }
-  /** Puts the trade overview (see renderTradeOverview) at the top of every open note that is a trade, under its
+  /** Puts the trade overview (see renderLiquidTradeOverview) at the top of every open note that is a trade, under its
    *  title, and hides that note's properties (Show properties brings them back). `changed`: only redraw the notes
    *  of that file. `off`: take every overview away (Settings, or the plugin unloading). */
   decorateTradeNotes(changed, off) {
@@ -355,7 +311,7 @@ class TrueVisionJournalPlugin extends Plugin {
       const shown = view.containerEl.hasClass('tvj-show-props');
       const spots = [...view.containerEl.querySelectorAll('.inline-title')];
       // the card is drawn again only when what it shows changed: this runs on every layout and tab event, and rebuilding an unchanged card each time made it blink
-      const sig = trade ? JSON.stringify([trade, shown, spots.length, isLiquid(), LANG]) : '';
+      const sig = trade ? JSON.stringify([trade, shown, spots.length, LANG]) : '';
       const have = view.containerEl.querySelectorAll('.tvj-trade-overview').length;
       if (trade && have && have === Math.max(1, spots.length) && view.containerEl.tvjOverviewSig === sig) continue;
       view.containerEl.tvjOverviewSig = sig;
@@ -367,7 +323,7 @@ class TrueVisionJournalPlugin extends Plugin {
       for (const spot of spots.length ? spots : [view.contentEl.firstElementChild]) {
         if (!spot) continue;
         const card = createDiv();
-        (isLiquid() ? renderLiquidTradeOverview : renderTradeOverview)(card, trade, {
+        renderLiquidTradeOverview(card, trade, {
           edit: () => new NewTradeModal(this.app, this, item).open(),
           share: () => new TradeCardModal(this.app, this, item).open(),
           day: () => new DayReviewModal(this.app, this, trade.date, trade.account ? `account:${trade.account}` : this.todayScope()).open(),
@@ -376,6 +332,8 @@ class TrueVisionJournalPlugin extends Plugin {
           togglePlan: file instanceof TFile ? (next) => this.toggleTradePlan(file, next) : null,
           properties: () => { view.containerEl.toggleClass('tvj-show-props', !view.containerEl.hasClass('tvj-show-props')); this.decorateTradeNotes(file); },
           propertiesShown: shown,
+          flow: this.tradeFlow(trade),
+          settings: this.settings,
         });
         if (spots.length) spot.after(card); else view.contentEl.prepend(card);
       }
@@ -439,7 +397,9 @@ class TrueVisionJournalPlugin extends Plugin {
     };
     if (Number(s.breakerUntil) > Date.now() && s.breakerTrip) return show(s.breakerTrip);
     if (!s.breaker || !s.breaker.on) return;
-    const trip = breakerTrip(this.getTrades(null, true).map((x) => x.trade), s.breaker, isoDay(new Date()), demoAccountsOf(s.accountInfo));
+    // Vision's loss breaker follows the session, so it does not start again at this computer's midnight
+    const { day, trades } = sessionNow(this);
+    const trip = breakerTrip(trades, s.breaker, day, demoAccountsOf(s.accountInfo));
     if (!trip || trip.key === s.breakerSeen) return;
     s.breakerSeen = trip.key;
     s.breakerTrip = trip;
@@ -457,8 +417,9 @@ class TrueVisionJournalPlugin extends Plugin {
   /** The view a "today" shortcut opens: the account of today's latest trade, else the last account you used,
    *  else All accounts. */
   todayScope() {
-    const today = isoDay(new Date());
-    const mine = this.getTrades().map((x) => x.trade).filter((t) => t.date === today && t.account).sort(byTime);
+    // Vision takes the account from the session that is on, so its plan, log and review stay in one note past midnight
+    const ses = sessionNow(this), today = ses ? ses.day : isoDay(new Date());
+    const mine = (ses ? ses.trades : this.getTrades().map((x) => x.trade)).filter((t) => t.date === today && t.account).sort(byTime);
     if (mine.length) return `account:${mine[mine.length - 1].account}`;
     return this.settings.lastAccount ? `account:${this.settings.lastAccount}` : homeScope(this);
   }
@@ -507,7 +468,8 @@ class TrueVisionJournalPlugin extends Plugin {
    *  or, when it does not, from the page's own address in it (og:url, canonical); '' when it cannot be learned.
    *  Desktop only: the redirects are read with Node, which (unlike a web request) shows where they go. */
   async followInstagramShare(link) {
-    const https = window.require('https');
+    const https = desktopHttps();
+    if (!https) return '';
     const get = (url) => new Promise((resolve) => {
       const req = https.get(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15', Accept: 'text/html' }, timeout: 15000 }, (res) => {
         let body = '';
@@ -546,17 +508,18 @@ class TrueVisionJournalPlugin extends Plugin {
     const got = await this.fetchVideo(url, this.app.vault.adapter.getFullPath(folder));
     busy.hide();
     if (!got.file) { new Notice(`${tx('Download failed')}: ${got.error}`, 10000); return; }
-    const name = window.require('path').basename(got.file);
+    const name = desktopName(got.file);
     if (editor) editor.replaceSelection(`![[${name}]]\n`);
     new Notice(`${tx('Saved')} ${folder}/${name}`);
   }
 
-  /** Downloads the video behind a YouTube or TikTok link and makes it the flex card's video file, so the card
-   *  plays it with its sound and Save video renders it at its full size. true / false as setCardPicture; null
+  /** Downloads the video behind a YouTube or TikTok link and hands it to `take` (which stores it), so the card
+   *  plays it with its sound and Save video renders it at its full size. What `take` answers; null
    *  when the video could not be downloaded (no yt-dlp, a private video…) and the link has to play in a frame. */
   async cardVideoFromLink(link, take) {
-    const fs = window.require('fs'), path = window.require('path');
-    const dir = fs.mkdtempSync(path.join(window.require('os').tmpdir(), 'tvj-'));
+    const fs = desktopFs();
+    if (!fs) return null;
+    const dir = fs.mkdtempSync(desktopPath(desktopTmp(), 'tvj-'));
     const busy = new Notice(tx('Downloading video…'), 0);
     try {
       if (isInstagramShare(link)) link = (await this.followInstagramShare(link)) || link;
@@ -570,8 +533,8 @@ class TrueVisionJournalPlugin extends Plugin {
       }
       const file = await this.playableVideo(got.file);
       const read = async () => { const b = fs.readFileSync(file); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); };
-      const picked = { name: path.basename(file), size: fs.statSync(file).size, arrayBuffer: read };
-      return await (take ? take(picked) : this.setCardPicture(picked));
+      const picked = { name: desktopName(file), size: fs.statSync(file).size, arrayBuffer: read };
+      return await take(picked);
     } catch (e) {
       console.error('TrueVision Journal: could not use the video behind a link', e);
       new Notice(`${tx('Download failed')}: ${e.message}`, 10000);
@@ -598,7 +561,8 @@ class TrueVisionJournalPlugin extends Plugin {
    *  `counted`: the card's numbers count up over the video's first seconds — `overlay(canvas, progress)` is then
    *  drawn once per frame of the count (see countProgress), and the last picture stays on to the end. */
   async renderCardVideo(file, video, overlay, title, progress, counted, size, crop) {
-    const fs = window.require('fs'), path = window.require('path');
+    const fs = desktopFs();
+    if (!fs) return false;
     // `size`: the card's own [width, height] when it is not the flex card's (the chart card's tall sizes)
     const [cw, ch] = size || [CARD_W, CARD_H];
     const [w, h] = renderSize(video.videoWidth, video.videoHeight, cw, ch);
@@ -610,7 +574,7 @@ class TrueVisionJournalPlugin extends Plugin {
     // `counted`: the card moves for COUNT_LENGTH seconds (true), or for that many seconds (a number: the chart card)
     const length = typeof counted === 'number' ? counted : COUNT_LENGTH;
     const frames = counted ? Math.ceil(length * RATE) + 1 : 1;
-    const base = path.join(window.require('os').tmpdir(), `tvj-card-${Date.now()}`);
+    const base = desktopPath(desktopTmp(), `tvj-card-${Date.now()}`);
     const pngs = [];
     try {
       for (let i = 0; i < frames; i++) {
@@ -618,13 +582,12 @@ class TrueVisionJournalPlugin extends Plugin {
         overlay(sheet, moving ? countProgress(i / RATE) : null, moving ? i / RATE : null);
         const blob = await new Promise((resolve) => sheet.toBlob(resolve, 'image/png'));
         const png = counted ? `${base}-${String(i).padStart(3, '0')}.png` : `${base}.png`;
-        fs.writeFileSync(png, Buffer.from(await blob.arrayBuffer()));
+        fs.writeFileSync(png, new Uint8Array(await blob.arrayBuffer()));
         pngs.push(png);
       }
-      const folder = this.gifFolder();
-      fs.mkdirSync(folder, { recursive: true });
+      const folder = await this.madeGifFolder();
       const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-      const out = path.join(folder, `${stamp} ${safeName(title)}.mp4`);
+      const out = desktopPath(folder, `${stamp} ${safeName(title)}.mp4`);
       const dur = Number.isFinite(video.duration) ? video.duration : 0;
       const range = crop && typeof vcVideoClipRange === 'function' ? vcVideoClipRange(dur, crop) : { start: 0, end: dur, length: dur };
       const rect = crop && typeof vcVideoCropRect === 'function' ? vcVideoCropRect(video.videoWidth, video.videoHeight, w, h, crop) : null;
@@ -645,21 +608,11 @@ class TrueVisionJournalPlugin extends Plugin {
       this.lastGif = out;
       notify(`Saved: ${out}`);
       return true;
-    } catch (e) {
+    } catch {
       return false;
     } finally {
       for (const png of pngs) fs.rm(png, { force: true }, () => {});
     }
-  }
-
-  /** Neo Graphite's own profit and loss: neon green and hot coral on the dark plate, deeper on a light one.
-   *  Obsidian's light / dark switch re-runs it (css-change), so the pair follows the mode. */
-  applyGraphitePnl() {
-    const neo = this.settings.uiLook === 'neo' || this.settings.uiLook === 'keycap';
-    if (!neo || neoSchemeOf(this.settings) !== 'graphite') return;
-    const [up, down] = document.body.classList.contains('theme-dark') ? NEO_GRAPHITE_PNL.dark : NEO_GRAPHITE_PNL.light;
-    bodyVar('--tvj-up', up);
-    bodyVar('--tvj-down', down);
   }
 
   /** 'auto' follows the language Obsidian itself is set to. */
@@ -686,7 +639,7 @@ class TrueVisionJournalPlugin extends Plugin {
   }
 
   /** Writes the chosen theme / colours onto <body>; with everything on "auto" it removes them all. */
-  /** Liquid's dock: a glass bar floating at the bottom of the window while a journal screen fills the middle, with
+  /** The dock: a glass bar floating at the bottom of the window while a journal screen fills the middle, with
    *  the everyday actions (a new trade, the trades to review, today's day review, import, Style, Settings) */
   /** centres the dock over the main area (not the window), so open sidebars don't push it off the middle */
   placeDock() {
@@ -695,14 +648,32 @@ class TrueVisionJournalPlugin extends Plugin {
     if (!dock || !root || !root.getBoundingClientRect) return;
     const r = root.getBoundingClientRect();
     if (r.width) dock.style.setProperty('--tvj-dock-x', `${Math.round(r.left + r.width / 2)}px`);
-    // lab: the side capsule keeps to the right edge of the main area, never over the right sidebar
+    // the side capsule keeps to the right edge of the journal's own page, which leaves room for it: beside an open note it would cover the
+    // note's numbers, and it never goes over the right sidebar. With no journal page in sight it keeps to the main area
     const win = dock.ownerDocument && dock.ownerDocument.defaultView;
-    if (r.width && win) dock.style.setProperty('--tvj-dock-r', `${Math.max(0, Math.round(win.innerWidth - r.right)) + 14}px`);
+    const pages = root.querySelectorAll ? [...root.querySelectorAll('.view-content.tvj-dashboard')].filter((e) => e.offsetWidth && e.offsetHeight) : [];
+    const page = pages.find((e) => e.closest('.workspace-leaf.mod-active')) || pages[0];
+    const at = page ? page.getBoundingClientRect() : r;
+    if (r.width && win) {
+      dock.style.setProperty('--tvj-dock-r', `${Math.max(0, Math.round(win.innerWidth - at.right)) + 14}px`);
+      if (at.height < r.height * 0.8) dock.style.setProperty('--tvj-dock-y', `${Math.round(at.top + at.height / 2)}px`);
+      else dock.style.removeProperty('--tvj-dock-y');
+    }
   }
   liquidDock(on) {
-    visionHud(this, on && isLiquid()); // the mood canvas and the time-of-day skin follow the dock
-    if (!on || !document.body.createDiv) { if (this.lqDock) this.lqDock.remove(); this.lqDock = null; return; }
+    visionHud(this, on); // the mood canvas and the time-of-day skin follow the dock
+    if (!on || !document.body.createDiv) {
+      if (this.lqDock) this.lqDock.remove(); this.lqDock = null;
+      if (this.tvBubble) this.tvBubble.remove(); this.tvBubble = null;
+      return;
+    }
     if (!this.lqDock || !this.lqDock.isConnected) { this.lqDock = document.body.createDiv({ cls: 'tvj-lq-dock vk-dock' }); this.lqDockSig = null; } // the shell keeps its place rules (.tvj-lq-dock); what is inside is the kit's
+    if (document.body.createEl && (!this.tvBubble || !this.tvBubble.isConnected)) {
+      const b = document.body.createEl('button', { cls: 'tvj-tv-bubble', attr: { type: 'button', 'aria-label': tx('TrueVision'), title: tx('TrueVision') } });
+      b.appendChild(liquidLogo(24));
+      b.addEventListener('click', () => this.openView(TV_VIEW_TYPE));
+      this.tvBubble = b;
+    }
     const dock = this.lqDock;
     const pending = this.getTrades(null, true).filter((x) => !x.trade.reviewed).length;
     const leaf = this.app.workspace.getMostRecentLeaf ? this.app.workspace.getMostRecentLeaf() : null;
@@ -711,9 +682,12 @@ class TrueVisionJournalPlugin extends Plugin {
     // the dock is drawn again only when what it shows changed (the review count, the screen in front, the theme, the language): the layout
     // and active-tab events fire on every switch of page, and an unchanged dock rebuilt each time was a flicker of its own
     const prio = isPriority(this.settings);
-    const sig = `${pending}|${here}|${dashTab || ''}|${LANG}|${BUILD_LOOK}|${prio ? 'prio' : ''}|${this.nowPlaying ? 1 : 0}`; // (whether it plays is painted in place, never part of this)
+    const sig = `${pending}|${LANG}|${prio ? 'prio' : ''}|${this.nowPlaying ? 1 : 0}`; // (whether it plays is painted in place, never part of this)
+    // which tab is lit is not part of it: a change of screen only moves the light, nothing is drawn again
+    const at = dockTabAt(prio, here, dashTab);
+    document.body.classList.toggle('tvj-on-tv', here === TV_VIEW_TYPE); // on a phone the TrueVision button steps aside on its own screen
     this.placeDock();
-    if (this.lqDockSig === sig) return;
+    if (this.lqDockSig === sig) { dockPillLight(dock, at); return; }
     this.lqDockSig = sig;
     dock.empty();
     if (!this.lqDockWatch) {
@@ -749,25 +723,30 @@ class TrueVisionJournalPlugin extends Plugin {
     if (dock.querySelectorAll) for (const b of dock.querySelectorAll('.vk-dock-item')) b.removeAttribute('aria-label');
     this.paintDockMusic(true);
     // a narrow window: a bottom tab bar instead (the screens, then More), with New trade as a round button above it
-    const tab = (icon, label, run, on, badge) => {
-      const b = vkDockTab(dock, icon, tx(label), run, on, badge);
+    // the phone's pill: the tabs share one capsule, the screen you are on is lit with its name, New trade stands beside it
+    const pill = dock.createDiv({ cls: 'vk-dock-pill' });
+    const tabs = [];
+    const tab = (icon, label, run, badge) => {
+      const i = tabs.length;
+      // the screen starts to open first (its move reads which tab was lit), then the light goes to the pressed tab at once; More only opens a list
+      const b = vkDockTab(pill, icon, tx(label), () => { run(); if (label !== 'More') dockPillLight(dock, i, true); }, at === i, badge);
       // "Bảng điều khiển" is too wide for a phone tab; the tab keeps the full name as its label
       if (LANG === 'vi' && label === 'Dashboard') b.querySelector('.vk-dock-label')?.setText('Tổng quan');
+      tabs.push(b);
       return b;
     };
     if (prio) {
-      tab('activity', 'Session', () => this.openDashboardTab('overview'), here === VIEW_TYPE && dashTab !== 'analytics' && dashTab !== 'calendar');
-      tab('notebook-pen', 'Journal', () => this.openView(JOURNAL_VIEW_TYPE), here === JOURNAL_VIEW_TYPE);
-      tab('wallet', 'Accounts', () => this.openView(ACCOUNTS_VIEW_TYPE), here === ACCOUNTS_VIEW_TYPE);
-      tab('compass', 'Strategy', () => this.openView(LOGIC_VIEW_TYPE), here === LOGIC_VIEW_TYPE);
-      tab('ellipsis', 'More', () => new LiquidMoreModal(this.app, this).open(), false, pending);
+      tab('activity', 'Session', () => this.openDashboardTab('overview'));
+      tab('notebook-pen', 'Journal', () => this.openView(JOURNAL_VIEW_TYPE));
+      tab('wallet', 'Accounts', () => this.openView(ACCOUNTS_VIEW_TYPE));
+      tab('compass', 'Strategy', () => this.openView(LOGIC_VIEW_TYPE));
     } else {
-      tab('layout-dashboard', 'Dashboard', () => this.openDashboardTab('overview'), here === VIEW_TYPE && dashTab !== 'analytics' && dashTab !== 'calendar');
-      tab('notebook-pen', 'Journal', () => this.openView(JOURNAL_VIEW_TYPE), here === JOURNAL_VIEW_TYPE);
-      tab('chart-column', 'Analytics', () => this.openDashboardTab('analytics'), dashTab === 'analytics');
-      tab('calendar', 'Calendar', () => this.openDashboardTab('calendar'), dashTab === 'calendar');
-      tab('ellipsis', 'More', () => new LiquidMoreModal(this.app, this).open(), false, pending);
+      tab('layout-dashboard', 'Dashboard', () => this.openDashboardTab('overview'));
+      tab('notebook-pen', 'Journal', () => this.openView(JOURNAL_VIEW_TYPE));
+      tab('chart-column', 'Analytics', () => this.openDashboardTab('analytics'));
+      tab('calendar', 'Calendar', () => this.openDashboardTab('calendar'));
     }
+    tab('ellipsis', 'More', () => new LiquidMoreModal(this.app, this).open(), pending);
     vkDockFab(dock, 'plus', tx('New trade'), () => new NewTradeModal(this.app, this).open());
   }
 
@@ -789,9 +768,9 @@ class TrueVisionJournalPlugin extends Plugin {
     }
   }
 
-  /** Style: Liquid's Appearance sheet in the Liquid look, the Style dialog in the others */
+  /** Style: opens the Appearance sheet */
   openStyle() {
-    this.openOnce('style', () => new (isLiquid() ? LiquidStyleModal : StyleModal)(this.app, this));
+    this.openOnce('style', () => new LiquidStyleModal(this.app, this));
   }
   /** Opens a dialog unless the one from the same command is still open (running a command twice no longer stacks a second copy). */
   openOnce(key, make) {
@@ -802,7 +781,7 @@ class TrueVisionJournalPlugin extends Plugin {
       // there and open it here, where the command was run, or the command would seem to do nothing
       const here = typeof activeDocument !== 'undefined' ? activeDocument : document;
       if (open.containerEl.ownerDocument === here) return open;
-      try { open.close(); } catch (e) { /* that window is going away */ }
+      try { open.close(); } catch { /* that window is going away */ }
     }
     const modal = make();
     this.onceModals[key] = modal;
@@ -830,14 +809,14 @@ class TrueVisionJournalPlugin extends Plugin {
     bodyClass('tvj-lq-sidenav', false);
   }
 
-  /** Liquid's three-column frame on <body> (see liquidFrameOn and styles.css), from the main area's newest tab */
+  /** The three-column frame on <body> (see liquidFrameOn and styles.css), from the main area's newest tab */
   frameLiquid(settled) {
     const ws = this.app.workspace;
     if (!ws.layoutReady) return; // during start-up the frame stays as it was put (from the saved layout): switching it off and on again is the flash
     const leaf = ws.getMostRecentLeaf ? ws.getMostRecentLeaf(ws.rootSplit) : null;
     // the saved state names the screen even while Obsidian has not drawn it yet (a leaf's view can still be a placeholder)
     const type = leaf ? ((leaf.getViewState && leaf.getViewState().type) || (leaf.view && leaf.view.getViewType ? leaf.view.getViewType() : '')) : '';
-    const on = liquidFrameOn(lookOf(this.settings), type);
+    const on = liquidFrameOn(type);
     // opening a screen in a new tab passes through a blank tab for a moment: the frame (and the dock and strip with it) holds
     // while the frame is up, instead of dropping and coming back a frame later. A blank tab that stays is let go of after a beat.
     if (!settled && !on && type === 'empty' && document.body.classList.contains && document.body.classList.contains('tvj-lq-frame')) {
@@ -848,12 +827,45 @@ class TrueVisionJournalPlugin extends Plugin {
     bodyClass('tvj-lq-frame', on);
     if (this.frameSaved !== on) {
       this.frameSaved = on;
-      try { window.localStorage.setItem('tvj-lq-frame', on ? '1' : '0'); } catch (e) { /* no storage */ }
+      try { window.localStorage.setItem('tvj-lq-frame', on ? '1' : '0'); } catch { /* no storage */ }
     }
     this.liquidDock(on);
     this.syncSideNav();
-    this.syncEdge(lookOf(this.settings) === 'liquid');
+    this.syncEdge(true);
     this.syncIslandWordmark(on);
+    this.syncPhoneBars(on);
+  }
+
+  /** Phones, Obsidian 1.16 and later: its bottom bar can be drawn by the system, over the page, where no style reaches it. While Vision's
+   *  own bar is up, the bar's button group is told to stay hidden, whatever Obsidian asks for in between (it shows it again after each
+   *  keyboard); with a side panel open or off Vision's screens Obsidian's last wish counts again. The clock and battery follow the page's
+   *  light or dark, which can differ from the phone's. Every step is skipped where this Obsidian has no such part. */
+  syncPhoneBars(on) {
+    const app = this.app, body = typeof document !== 'undefined' ? document.body : null;
+    if (!body || !body.classList || !(app && app.isMobile)) return;
+    const group = app.mobileNavbar && app.mobileNavbar.buttons, area = app.workspace && app.workspace.containerEl;
+    const held = this.nativeBar;
+    if (held && (!on || held.group !== group)) {
+      if (held.watch) held.watch.disconnect();
+      delete held.group.setHidden; // Obsidian's own again
+      held.group.setHidden(held.asked);
+      this.nativeBar = null;
+    }
+    if (on && !this.nativeBar && group && typeof group.setHidden === 'function') {
+      const own = group.setHidden, bar = { group, asked: !!group.hidden, watch: null, apply: null };
+      const drawer = () => !!area && /-sidedock-open/.test(area.className || '');
+      bar.apply = () => own.call(group, bar.asked || !drawer());
+      group.setHidden = (h) => { bar.asked = !!h; return bar.apply(); };
+      if (area && typeof MutationObserver !== 'undefined') { bar.watch = new MutationObserver(bar.apply); bar.watch.observe(area, { attributes: true, attributeFilter: ['class'] }); }
+      this.nativeBar = bar;
+    }
+    if (this.nativeBar) this.nativeBar.apply();
+    const status = typeof window !== 'undefined' && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.StatusBar;
+    if (!status || typeof status.setStyle !== 'function' || (!on && !this.statusHeld)) return;
+    this.statusHeld = !!on;
+    const scheme = (on && body.getAttribute('data-tvj-scheme')) || obsidianScheme();
+    // a beat later: when the phone itself switches, Obsidian sets the clock's colour right after telling the plugins
+    Promise.resolve().then(() => status.setStyle({ style: scheme === 'light' ? 'LIGHT' : 'DARK' })).catch(() => { /* this phone keeps its own */ });
   }
 
   /** iPhone Dynamic Island Easter egg: conceals the bold VISION wordmark directly behind the hardware pill so it reveals cleanly on iOS screenshots. */
@@ -861,30 +873,30 @@ class TrueVisionJournalPlugin extends Plugin {
     if (typeof document === 'undefined' || !document.body) return;
     const existing = document.getElementById('tvj-island-wordmark');
     const mobile = !!(this.app && this.app.isMobile) || document.body.classList.contains('is-mobile');
-    if (!on || !mobile || !isLiquid()) { if (existing) existing.remove(); return; }
+    if (!on || !mobile) { if (existing) existing.remove(); return; }
     let el = existing;
     if (!el) {
       el = document.body.createDiv({ cls: 'tvj-island-wordmark', attr: { id: 'tvj-island-wordmark', 'aria-hidden': 'true' } });
-      el.setText('VISION');
+      brandMark(el);
     }
     // CSS custom properties keep literal "env(...)" strings; a real layout property (paddingTop) resolves safe-area-inset-top in px
     let safeTop = 0;
     try {
       const probe = document.createElement('div');
-      probe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:0;padding-top:env(safe-area-inset-top, 0px);pointer-events:none;visibility:hidden;';
+      probe.className = 'tvj-probe tvj-probe-notch'; // styles.css: padding-top is env(safe-area-inset-top)
       document.body.appendChild(probe);
       safeTop = parseFloat(window.getComputedStyle(probe).paddingTop) || 0;
       probe.remove();
-    } catch (e) { safeTop = 0; }
+    } catch { safeTop = 0; }
     el.classList.toggle('is-island', safeTop >= 48);
   }
 
-  /** Full screen like Helium (desktop): under Vision's look, on every tab, Obsidian's ribbon, side panels and top bars
-   *  wait off screen and slide in from their edge. Closed panels are opened so there is something to slide in, and put
+  /** Full screen like Helium (desktop): round a Vision screen (edgeFits), Obsidian's ribbon, side panels and top bars
+   *  wait off screen and slide in from their edge. On Windows the top bar stays: the window's own buttons are in it. Closed panels are opened so there is something to slide in, and put
    *  back on the way out. */
   syncEdge(wanted) {
     if (typeof document === 'undefined' || !document.body.classList.toggle) return;
-    const on = !!wanted && this.settings.edgeHide !== false && !this.app.isMobile;
+    const on = !!wanted && this.settings.edgeHide === true && !this.app.isMobile && edgeFits(this.app);
     document.body.classList.toggle('tvj-edge', on);
     const ws = this.app.workspace;
     if (on && !this.edgeOpened) {
@@ -893,9 +905,41 @@ class TrueVisionJournalPlugin extends Plugin {
     } else if (!on && this.edgeOpened) {
       this.edgeOpened.forEach((s) => s.collapse());
       this.edgeOpened = null;
-      ['left', 'right', 'top'].forEach((side) => document.body.classList.remove(`tvj-edge-${side}`));
     }
+    if (!on) this.clearEdges();
     this.syncWindowButtons();
+  }
+
+  /** Nothing of the edge reveal stays behind: no edge that is out, no width noted on <body>, no edge still waiting to come out. */
+  clearEdges() {
+    if (this.edgeWaits) { for (const t of Object.values(this.edgeWaits)) window.clearTimeout(t); this.edgeWaits = {}; }
+    for (const side of ['left', 'right', 'top']) {
+      document.body.classList.remove(`tvj-edge-${side}`);
+      if (document.body.style && document.body.style.removeProperty) document.body.style.removeProperty(`--tvj-edge-${side}-w`);
+    }
+  }
+
+  /** Settings opening or closing: the bars come back under it, and the welcome guide waits until it is closed. */
+  watchSettings() {
+    if (typeof MutationObserver !== 'function' || !document.body || !document.body.nodeType) return;
+    let was = settingsOpen();
+    const watch = new MutationObserver(() => {
+      const open = settingsOpen();
+      if (open === was) return;
+      was = open;
+      if (open && introStop) introStop(); // the start-up film never stays over Settings
+      this.syncEdge(true);
+      if (!open && this.welcomeWaits) { this.welcomeWaits = false; this.welcome(); }
+    });
+    watch.observe(document.body, { childList: true });
+    this.register(() => watch.disconnect());
+  }
+
+  /** The first-run guide covers the whole window, so not while Settings is open (where the plugin was just switched on). */
+  welcome() {
+    if (this.unloading || this.settingsRead !== 'first' || this.settings.guideShown || this.getTrades(null, true).length) return;
+    if (settingsOpen()) this.welcomeWaits = true;
+    else new VisionSetup(this).open();
   }
 
   /** The Mac's close, minimise and zoom buttons go away with the top bar and come back with it. */
@@ -905,14 +949,14 @@ class TrueVisionJournalPlugin extends Plugin {
     if (this.buttonsShown === show) return;
     this.buttonsShown = show;
     try {
-      const electron = typeof window !== 'undefined' && typeof window.require === 'function' ? window.require('electron') : null;
+      const electron = desktopElectron();
       const win = electron && electron.remote && electron.remote.getCurrentWindow ? electron.remote.getCurrentWindow() : null;
       if (!win || !win.setWindowButtonVisibility) return;
       win.setWindowButtonVisibility(show);
       // shown again, macOS puts them back a few pixels off Obsidian's spot until it is set once more
       const at = show && win.getWindowButtonPosition && win.getWindowButtonPosition();
       if (at) win.setWindowButtonPosition(at);
-    } catch (e) { /* not a Mac desktop */ }
+    } catch { /* not a Mac desktop */ }
   }
 
   /** The pointer at (x, y) decides which edges are out. A menu or a drag in progress holds what is already out. */
@@ -926,17 +970,18 @@ class TrueVisionJournalPlugin extends Plugin {
     const title = document.querySelector('.mod-root .workspace-leaf.mod-active .view-header'); // a note's title row comes down with it
     [['left', x, width('.side-dock-ribbon') + width('.mod-left-split'), 10], ['right', window.innerWidth - x, width('.mod-right-split'), 10], ['top', y, (strip ? strip.offsetHeight : 40) + (title ? title.offsetHeight : 0), 18]] // zones: out to the page's outline
       .forEach(([side, d, size, zone]) => {
+        if (side === 'top' && body.classList.contains('mod-windows')) return; // the top bar never left
         const cls = `tvj-edge-${side}`, was = body.classList.contains(cls);
         if (!edgeShown(was, d, size, zone)) { drop(side); body.classList.remove(cls); }
-        else if (!was && !waits[side]) waits[side] = window.setTimeout(() => { delete waits[side]; if (!body.classList.contains('tvj-edge')) return; body.classList.add(cls); this.syncWindowButtons(); }, EDGE_DWELL);
+        else if (!was && !waits[side]) waits[side] = window.setTimeout(() => { delete waits[side]; if (!body.classList.contains('tvj-edge')) return; if (side !== 'top') body.style.setProperty(`--tvj-edge-${side}-w`, `${size}px`); body.classList.add(cls); this.syncWindowButtons(); }, EDGE_DWELL); // (its width: the tab strip makes room for it)
       });
     this.syncWindowButtons();
   }
 
   async toggleEdgeHide() {
-    this.settings.edgeHide = this.settings.edgeHide === false;
+    this.settings.edgeHide = this.settings.edgeHide !== true;
     await this.saveData(this.settings);
-    this.syncEdge(lookOf(this.settings) === 'liquid');
+    this.syncEdge(true);
   }
 
   /** At launch Obsidian can draw the restored screens before it has loaded styles.css (half-styled: no glass,
@@ -946,13 +991,11 @@ class TrueVisionJournalPlugin extends Plugin {
     if (typeof getComputedStyle !== 'function' || !document.head) return;
     const ready = () => getComputedStyle(document.body).getPropertyValue('--tvj-sheet').trim() === '1';
     if (ready()) return;
-    const hold = document.createElement('style');
-    // the side panels and, in Vision, the rest of the window are held too: drawn before the sheet they showed as an old,
+    // the side panels and the rest of the window are held too: drawn before the sheet they showed as an old,
     // unstyled list (system font, bare buttons) with Obsidian's ribbon, tabs and splits out, for a moment at launch or update
-    const edges = BUILD_LOOK === 'liquid' && !this.app.isMobile ? ', .workspace, .status-bar' : ''; // Vision: the whole window waits (the start-up film covers it)
-    hold.textContent = `.tvj-dashboard, .tvj-panel${edges} { visibility: hidden !important; }`;
-    document.head.appendChild(hold);
-    this.register(() => hold.remove());
+    const edges = !this.app.isMobile ? ', .workspace, .status-bar' : ''; // the whole window waits (the start-up film covers it)
+    const shown = this.holdUnseen(`.tvj-dashboard, .tvj-panel${edges} { visibility: hidden !important; }`);
+    this.register(shown);
     const started = Date.now();
     // a screen only needs a redraw when it was drawn before the sheet was there. Obsidian adds the sheet before it restores the
     // screens, so usually none was: watching what is drawn while the sheet is missing skips the redraw (a second, visible load
@@ -967,11 +1010,42 @@ class TrueVisionJournalPlugin extends Plugin {
     const check = () => {
       if (!ready() && Date.now() - started < 5000) { window.requestAnimationFrame(check); return; }
       if (watch) watch.disconnect();
-      hold.remove();
+      shown();
       this.applyStyle();
       if (drawnEarly) this.app.workspace.onLayoutReady(() => this.refreshViews());
     };
     window.requestAnimationFrame(check);
+  }
+
+  /** Puts one rule on the page until the function it returns is called. This rule cannot be in styles.css: it is what hides the
+   *  screens while styles.css is not there yet. An iPhone older than iOS 16.4 has no such sheets: there the workspace itself waits. */
+  holdUnseen(rule) {
+    if (typeof CSSStyleSheet === 'function' && Array.isArray(document.adoptedStyleSheets) && CSSStyleSheet.prototype.replaceSync) {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(rule);
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      return () => { document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet); };
+    }
+    const page = this.app.workspace.containerEl;
+    if (page) page.toggleVisibility(false);
+    return () => { if (page) page.toggleVisibility(true); };
+  }
+
+  async setColorMode(mode) {
+    const next = colorModeOf(mode);
+    this.settings.colorMode = next;
+    await this.saveData(this.settings);
+    smoothly(() => {
+      this.applyStyle();
+      this.refreshViews();
+    }, 'theme');
+    const msg = next === 'auto' ? tx('Color mode: Auto (Obsidian)') : next === 'light' ? tx('Switched to light mode') : tx('Switched to dark mode');
+    new Notice(msg, 2200);
+  }
+
+  toggleColorMode() {
+    const cur = resolveColorScheme(this.settings.colorMode, themeOf(this.settings.theme));
+    return this.setColorMode(cur === 'dark' ? 'light' : 'dark');
   }
 
   applyStyle() {
@@ -979,68 +1053,36 @@ class TrueVisionJournalPlugin extends Plugin {
     for (const key of STYLE_VARS) {
       bodyVar(`--tvj-${key}`, values[key]);
     }
-    // (tvj-custom is set once, below, with the Neo finishes: setting it here and again later took it off and put it back)
     // the theme owns its scheme (see styles.css, "the theme owns its scheme"): its light or dark text and surfaces
     // reach Vision's screens, panels, dock and dialogs whatever Obsidian's own mode is
-    const ownScheme = themeScheme(themeOf(this.settings.theme));
+    const activeTheme = effectiveTheme(this.settings.theme, this.settings.colorMode);
+    const ownScheme = activeTheme ? themeScheme(activeTheme) : (colorModeOf(this.settings.colorMode) === 'auto' ? null : colorModeOf(this.settings.colorMode));
     bodyAttr('data-tvj-scheme', ownScheme || null);
-    // Midnight is the strict black-and-white canvas; don't let Liquid's ambient colour washes tint its background.
-    const monochromeCanvas = this.settings.theme === 'liquidMidnight';
+    // Vision (liquidMidnight) & flat Refero replicas keep their exact prompt canvas without the ambient colour washes.
+    const monochromeCanvas = this.settings.theme === 'liquidMidnight' || !!(THEMES[this.settings.theme] || {}).flat;
     for (const key of ['--lq-wash-a', '--lq-wash-b', '--lq-wash-c']) bodyVar(key, monochromeCanvas ? 'transparent' : null);
     // light cards (Obsidian's light theme, or a custom theme whose cards are light): the gain and lose accents go deeper to stay readable
     const cardColor = values.card || '';
     bodyClass('tvj-lq-lightcards', /^#[0-9a-f]{6}$/i.test(cardColor) ? hexLight(cardColor) > 0.55 : !!(document.body.classList.contains && document.body.classList.contains('theme-light')));
     // Settings → Style: the typeface and the corners, as attributes on <body> (see styles.css)
     bodyAttr('data-tvj-type', typeStyleOf(this.settings.typeStyle)); // the dropped faces fall back to Inter
+    const activeFace = (THEMES[this.settings.theme] || {}).face || null;
+    bodyAttr('data-tvj-face', activeFace); // a theme's own lettering (lazy-loaded on demand)
+    if (activeFace && typeof this.loadFaceFonts === 'function') this.loadFaceFonts(activeFace);
+    const activeEd = editionOf(this.settings.theme);
+    bodyAttr('data-tvj-edition', activeEd); // edition personality: layout, buttons, dialogs, motion
+    bodyAttr('data-tvj-theme', this.settings.theme || 'liquidMidnight'); // per-theme bespoke architecture
+    if (activeEd) edAttachParallax(); else edDetachParallax();
+    bodyAttr('data-tvj-flat', (THEMES[this.settings.theme] || {}).flat ? '1' : null);
+    bodyAttr('data-tvj-pair', hasMoneyPair(this.settings) ? '1' : null); // a theme with its own win and loss colours
     bodyAttr('data-tvj-signature', this.settings.theme === 'liquidVisionPriority' ? 'priority' : ''); // the one theme that gilds its keys
     bodyAttr('data-tvj-shape', ['soft', 'compact', 'pill'].includes(this.settings.shapeStyle) ? this.settings.shapeStyle : 'soft');
-    // Settings → Style → Look: Neo rebuilds every screen as grainy spec posters: rounded plates, drawn lettering,
-    // contour-line art and one neon accent (see styles.css and 09b-neo-type.js). Keycap was its first try.
-    const neo = this.settings.uiLook === 'neo' || this.settings.uiLook === 'keycap';
-    bodyAttr('data-tvj-look', lookOf(this.settings));
+    bodyAttr('data-tvj-look', 'liquid'); // the plugin's mark: every rule of styles.css hangs from it
     if (this.app && this.app.workspace) this.frameLiquid();
-    // Neo's Volt finish: a light-grey case with volt and purple, whatever theme Obsidian or the journal is set to
-    const scheme = neoSchemeOf(this.settings);
-    const schemeChanged = NEO_SCHEME !== scheme;
-    NEO_SCHEME = scheme;
-    bodyAttr('data-tvj-neo-scheme', scheme);
-    const flavor = scheme === 'volt' ? voltFlavorOf(this.settings) : 'none';
-    const flavorChanged = this.voltFlavorNow !== undefined && this.voltFlavorNow !== flavor;
-    this.voltFlavorNow = flavor;
-    bodyAttr('data-tvj-volt-flavor', flavor);
-    if (scheme === 'volt') neoHalftoneDefs();
-    const own = scheme === 'volt' ? NEO_VOLT_VARS : scheme === 'archive' ? NEO_ARCHIVE_VARS : null;
-    if (own) for (const [key, value] of Object.entries(own)) bodyVar(`--tvj-${key}`, value);
-    else for (const key of ['hover', 'hairline']) bodyVar(`--tvj-${key}`, null);
-    this.applyGraphitePnl();
     // Settings → Style's extras (glass, chips, colours, cursor, currency) write many values to <body>: they run when a setting changed, not on every pass
-    // (Neo's own colours are written just above and the extras sit on top of them, so there it always runs)
-    const extrasKey = neo ? '' : JSON.stringify(this.settings);
+    const extrasKey = JSON.stringify(this.settings);
     if (!extrasKey || this.extrasKey !== extrasKey) { this.extrasKey = extrasKey; applyAppearanceExtras(this.settings, this); }
-    bodyClass('tvj-custom', !!themeOf(this.settings.theme) || !!own);
-    NEO_ACCENT = scheme === 'volt' ? NEO_VOLT : scheme === 'archive' ? NEO_ARCHIVE : neoAccentOf(this.settings.neoAccent);
-    const markKey = !neo ? 'classic' : scheme === 'volt' && flavor === 'chrome' ? 'voltChrome' : scheme;
-    if (this.markScheme !== markKey) this.applyMark(markKey);
-    if (neo) {
-      const dark = (document.body.classList.contains('theme-dark') && scheme !== 'volt') || scheme === 'archive';
-      bodyVar('--tvj-neo-acc', NEO_ACCENT);
-      if (this.neoArtKey !== `${NEO_ACCENT}${dark}${scheme}`) {
-        this.neoArtKey = `${NEO_ACCENT}${dark}${scheme}`;
-        const [ink, inkCard, stroke] = scheme === 'volt' ? ['rgba(58, 28, 140, 0.11)', 'rgba(58, 28, 140, 0.1)', 'rgba(74, 31, 160, 0.38)']
-          : scheme === 'archive' ? ['rgba(244, 244, 240, 0.05)', 'rgba(244, 244, 240, 0.045)', 'rgba(226, 255, 0, 0.32)']
-          : dark ? ['rgba(214,236,240,0.15)', 'rgba(214,236,240,0.14)', NEO_ACCENT] : ['rgba(30,34,60,0.13)', 'rgba(30,34,60,0.12)', NEO_ACCENT];
-        bodyVar('--tvj-neo-art', neoContourArt(ink, stroke));
-        bodyVar('--tvj-neo-art-card', neoContourArt(inkCard, stroke, 3));
-        bodyVar('--tvj-neo-grain', neoGrainArt(dark));
-      }
-    } else {
-      bodyVar('--tvj-neo-acc', null);
-      bodyVar('--tvj-neo-art', null);
-      bodyVar('--tvj-neo-art-card', null);
-      bodyVar('--tvj-neo-grain', null);
-      this.neoArtKey = '';
-    }
-    if ((schemeChanged || flavorChanged) && this.wallpaperReady) this.applyWallpaper(); // Volt's matte case takes the background's place; its Chrome flavour gives it back to the liquid metal
+    bodyClass('tvj-custom', !!themeOf(this.settings.theme));
     // Settings → Motion: light motion drops the costliest effects (see motionLevel)
     MOTION_CHOICE = ['full', 'light', 'reduced'].includes(this.settings.motion) ? this.settings.motion : 'auto';
     bodyClass('tvj-motion-full', MOTION_CHOICE === 'full');
@@ -1052,27 +1094,26 @@ class TrueVisionJournalPlugin extends Plugin {
     this.watchMoney(!!this.settings.hideMoney);
     if (metalOn(this.settings) && this.metalCanvases) syncMetal(this); // an Accent-tinted metal follows a new accent
     if (this.wallpaperReady) syncWallTone(this); // a new theme or text tone changes what the picture needs
-    if (typeof visionMark === 'function') visionMark(); // 38h: the Vision marks on <body> follow the look
+    if (typeof visionMark === 'function') visionMark(); // 38h: the theme's marks on <body>
     if (this.lqDock && this.lqDock.isConnected) this.liquidDock(true);
+    if (typeof this.mirrorToPopouts === 'function') this.mirrorToPopouts();
   }
 
-  /** The journal's mark in the look in use (JOURNAL_MARKS): Classic's TJ and star, Graphite's ringed plate, Volt's keycap (Volt Chrome's Halo),
-   *  Archive's cropped TJ with the lime block. Re-registered under
-   *  the same names, then redrawn where it already shows: the ribbon, the side panel and the journal's tabs. */
-  applyMark(key) {
-    this.markScheme = key;
-    if (typeof addIcon !== 'function') return;
-    const [plain, starred] = JOURNAL_MARKS[key] || JOURNAL_MARKS.classic;
-    addIcon(ICON_ID, plain);
-    addIcon(ICON_STAR_ID, starred);
-    const redraw = (el, id) => { if (el && el.empty) { el.empty(); setIcon(el, id); } };
-    redraw(this.ribbonMark, ICON_ID);
-    if (document.querySelectorAll) document.querySelectorAll('.tvj-panel-mark').forEach((el) => redraw(el, ICON_STAR_ID));
-    if (this.app && this.app.workspace && this.app.workspace.iterateAllLeaves) {
-      this.app.workspace.iterateAllLeaves((leaf) => {
-        const view = leaf.view;
-        if (view && view.getIcon && view.getIcon() === ICON_ID) redraw(leaf.tabHeaderInnerIconEl, ICON_ID);
-      });
+  /** Settings and other pop-out windows have their own <body>: give it the main window's true look (theme, scheme, colours),
+   *  so a light theme under Obsidian's dark mode (or the reverse) does not leave its text on the wrong ground. */
+  mirrorToPopouts() {
+    const main = document.body;
+    const docs = new Set();
+    try { const st = this.app.setting; const d = (st && st.win && st.win.document) || (st && st.modalEl && st.modalEl.ownerDocument); if (d) docs.add(d); } catch { /* no settings window */ }
+    this.app.workspace.iterateAllLeaves && this.app.workspace.iterateAllLeaves((leaf) => { const d = leaf.view && leaf.view.containerEl && leaf.view.containerEl.ownerDocument; if (d) docs.add(d); });
+    for (const d of docs) {
+      if (!d || d === document || !d.body) continue;
+      const b = d.body;
+      for (const c of [...b.classList]) if (/^tvj-/.test(c) && !(main.classList.contains(c) && mirrorsToWindow(c))) b.classList.remove(c);
+      for (const c of main.classList) if (mirrorsToWindow(c) && !b.classList.contains(c)) b.classList.add(c);
+      for (const a of [...b.attributes]) if (/^data-tvj-/.test(a.name) && !main.hasAttribute(a.name)) b.removeAttribute(a.name);
+      for (const a of main.attributes) if (/^data-tvj-/.test(a.name) && b.getAttribute(a.name) !== a.value) b.setAttribute(a.name, a.value);
+      for (let i = 0; i < main.style.length; i++) { const k = main.style[i]; if (k.startsWith('--') && mirrorsToWindow(k)) b.style.setProperty(k, main.style.getPropertyValue(k)); }
     }
   }
 
@@ -1081,16 +1122,13 @@ class TrueVisionJournalPlugin extends Plugin {
     // Liquid metal takes the picture's place while it is on, under the same wash and frosted cards (see syncMetal)
     this.wallpaperReady = true;
     const run = this.wallpaperRun = (this.wallpaperRun || 0) + 1; // an older pass still reading a picture must not land after a newer one
-    const volt = neoSchemeOf(this.settings) === 'volt';
-    const solid = isLiquid() && /^#[0-9a-f]{6}$/i.test(this.settings.solidBackground || ''); // a solid colour takes the picture's place
+    const solid = /^#[0-9a-f]{6}$/i.test(this.settings.solidBackground || ''); // a solid colour takes the picture's place
     const metal = !solid && metalOn(this.settings);
-    // Volt keeps a still picture (printed in two tones by the CSS) but not a video
     // one of the bundled Vision originals, in colour or greyscale, wins over your own picture while it is picked
-    // a theme can bring its own picture (Zagato), which then stands in for a bundled one you picked
     const themed = THEMES[this.settings.theme] || {};
-    const preset = metal || solid ? '' : (themed.wallpaper ? themed.wallpaper : wallPresetKey(this.settings.wallpaperPreset));
-    const picked = metal || solid || preset ? null : this.pictureFile('wallpaper');
-    const file = picked && volt && CARD_VIDEO_EXTS.includes(picked.extension) ? null : picked;
+    const preset = metal || solid || themed.flat ? '' : wallPresetKey(this.settings.wallpaperPreset);
+    const picked = metal || solid || themed.flat || preset ? null : this.pictureFile('wallpaper');
+    const file = picked;
     const video = !!file && CARD_VIDEO_EXTS.includes(file.extension);
     let url = '', fileKeyNow = ''; // written only by the pass that lands, so a stale one cannot pair a key with another picture
     if (preset) url = await this.wallPresetUrl(preset, !!this.settings.wallpaperGrey, false);
@@ -1104,7 +1142,7 @@ class TrueVisionJournalPlugin extends Plugin {
           const type = video ? (file.extension === 'webm' ? 'video/webm' : 'video/mp4') : `image/${file.extension === 'jpg' ? 'jpeg' : file.extension}`;
           url = URL.createObjectURL(new Blob([await this.app.vault.readBinary(file)], { type }));
           fileKeyNow = fileKey;
-        } catch (e) { url = ''; }
+        } catch { url = ''; }
       }
     }
     if (run !== this.wallpaperRun) { if (url && url !== this.wallpaperUrl && !Object.values(this.wallPresetUrls || {}).includes(url)) URL.revokeObjectURL(url); return; }
@@ -1113,7 +1151,7 @@ class TrueVisionJournalPlugin extends Plugin {
     this.wallpaperUrl = url;
     this.wallVideoUrl = url && video ? url : '';
     bodyVar('--tvj-wallpaper', url && !video ? `url("${url}")` : null);
-    const dim = metal ? this.settings.metalDim || 55 : wallDim(this.settings, preset ? themed : null);
+    const dim = metal ? this.settings.metalDim || 55 : wallDim(this.settings);
     bodyVar('--tvj-wallpaper-dim', url || metal ? `${dim}%` : null);
     bodyClass('tvj-wallraw', !!url && dim === 0); // Original: nothing at all is laid over the picture
     bodyClass('tvj-wallpaper', !!url || metal);
@@ -1146,7 +1184,7 @@ class TrueVisionJournalPlugin extends Plugin {
       try {
         const data = await this.app.vault.adapter.readBinary(`${dir}/thumb/${name}.jpg`);
         return (this.wallPresetUrls[slot] = URL.createObjectURL(new Blob([data], { type: 'image/jpeg' })));
-      } catch (e) { /* no thumbnail: the full picture stands in */ }
+      } catch { /* no thumbnail: the full picture stands in */ }
     }
     try {
       const path = `${dir}/${name}.jpg`;
@@ -1154,7 +1192,7 @@ class TrueVisionJournalPlugin extends Plugin {
       if (this.app.isMobile && this.app.vault.adapter.getResourcePath && !thumb) return !this.app.vault.adapter.exists || await this.app.vault.adapter.exists(path) ? (this.wallPresetUrls[slot] = this.app.vault.adapter.getResourcePath(path)) : '';
       const data = await this.app.vault.adapter.readBinary(path);
       return (this.wallPresetUrls[slot] = URL.createObjectURL(new Blob([data], { type: 'image/jpeg' })));
-    } catch (e) { return ''; }
+    } catch { return ''; }
   }
 
   /** With a video as the background, every open screen of the plugin plays it behind its page, under the same wash
@@ -1189,25 +1227,76 @@ class TrueVisionJournalPlugin extends Plugin {
     });
   }
 
-  /** Obsidian calls this when data.json was changed from outside — another device saving it through iCloud or
-   *  Sync. The settings are read again, so this device never later saves its older copy over what the other one
-   *  set (a setting, a new account, today's Nhẫn). */
+  /** Obsidian calls this when data.json was changed from outside: another device saved it, and iCloud or Sync brought it here. */
   async onExternalSettingsChange() {
-    const saved = await this.loadData();
-    if (!saved) return;
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, saved);
-    CARD_CHIP = (this.settings.cardShow || {}).chip !== false;
-    COPY_SHOW = { names: (this.settings.cardShow || {}).copyNames === true, balances: (this.settings.cardShow || {}).copyBalances !== false };
-    this.applyLanguage();
-    this.applyStyle();
-    this.refreshViews();
+    if (!this.settings) { this.toldEarly = true; return; } // still reading it for the first time: afterStart looks again
+    this.fileChanged(); // nothing is saved over the file before it is read
+    if (!(await this.lookAtFile())) this.lookAgain();
+  }
+
+  /** Saves the settings, one save after the other; one that fails is kept and tried again (writeKept). A file someone else wrote since is read first, and what it says is kept. */
+  saveData(data) {
+    // what a person changed is noted before anything is waited for: a phone can close the app while the file is still being read or written
+    // (also when that takes back what a save that failed had: then it is as the file again, and not as this device's storage)
+    if (this.marked && data === this.settings && (this.changedHere() || this.changedHere(this.marked))) { this.markTyped(data); this.keepSaved(JSON.stringify(data)); }
+    this.savingNow = this.writeKept('settings', null, () => this.writeSettings(data));
+    return this.savingNow;
+  }
+  async writeSettings(data, again = 0) {
+    if (this.fileTime !== undefined && (await this.fileTimeNow()) !== this.fileTime) this.fileChanged(); // also one that was not there before, and one that is gone
+    if (!this.settleFirst()) { this.unsaved = true; this.keepWaiting(); return; } // afterStart saves it
+    if (this.fileTrouble) {
+      if (!(await this.lookAtFile(true))) { this.holdSave(); return; }
+      if ((await this.fileTimeNow()) !== this.fileTime) { this.fileChanged(); if (again < 3) return this.writeSettings(data, again + 1); this.holdSave(); return; } // written once more while it was read (issue 35)
+    }
+    if (this.fileMissing && !this.changedHere()) { this.keepWaiting(); return; } // only an older copy, which could take the place of a newer file on its way
+    if (this.fileMissing && !this.oldBase) data.aloneId = `${Date.now()}-${Math.random()}`; // a stamp: a file that comes later and has it grew from this one (takeOutside)
+    this.markTyped(data); // when each entry last changed: how another device's file is told from this one (joinSettings)
+    const save = newMark(this.deviceSign(), trailOf(data));
+    data.saveTrail = { ...trailOf(data), save, seen: joinSeen(seenOf(data), { [this.deviceSign()]: save }) };
+    dropOldMarks(data);
+    data.saveTrail.sum = fileSum(data);
+    const text = JSON.stringify(data);
+    this.unsaved = true;
+    this.lastWrite = { name: save, text }; // another device's file can meet it before it is read back
+    this.keepSaved(text, true); // before the file: Obsidian can be closed in the middle of the writing, and the file is then the old one or half of this one
+    let error = null;
+    try { await super.saveData(JSON.parse(text)); } catch (e) { error = e; }
+    const got = await this.readBack(text);
+    if (got === 'other' && again < 3) { this.fileChanged(); return this.writeSettings(data, again + 1); }
+    if (got !== 'ours') this.keepWaiting();
+    if (got !== 'ours') throw error || new Error('the settings file does not hold what was saved');
+    if (this.fileMissing && !this.oldBase) this.oldBase = this.settingsBase; // saved without the newer file: when that comes, it is compared with what both sides began with
+    this.unsaved = this.fileMissing = false;
+    if (!this.marksSeen) this.byOldVersion(data); // from here on a file without marks is of an older version
+    this.rememberFile(save, text); // not data.saveTrail.save: another device's file can have come in during the writing
+    this.settingsBase = this.readWell = text; // a good file: if it breaks or goes now, what is open goes into the copy
+    this.dropWaiting();
+  }
+
+  setMeshDrift(on) {
+    if (this.mesh) { this.mesh.stop(); this.mesh = null; }
+    document.body.classList.toggle('vk-mesh-on', !!on);
+    if (on) { this.mesh = meshDriftStart(document.body, on, (this.settings.meshColours || {})[on]); if (!this.mesh) document.body.classList.remove('vk-mesh-on'); }
+    return !!this.mesh;
+  }
+  async toggleMeshDrift(kind) {
+    const same = this.mesh && this.mesh.kind === kind; // the same command again turns it off; the other one swaps
+    this.setMeshDrift(same ? false : kind);
+    this.settings.meshDrift = this.mesh ? kind : '';
+    await this.saveData(this.settings);
   }
 
   onunload() {
     this.unloading = true;
     for (const face of this.fontFaces || []) document.fonts.delete(face);
     if (this.fontFaces) this.fontFaces.clear();
+    if (this.edgeWaits) { for (const t of Object.values(this.edgeWaits)) window.clearTimeout(t); this.edgeWaits = {}; }
+    if (this.fadeTimer) { window.clearInterval(this.fadeTimer); this.fadeTimer = null; }
+    if (this.calendarTick) { window.clearInterval(this.calendarTick); this.calendarTick = null; }
+    this.retryKept();
     this.flushMusicLast();
+    this.setMeshDrift(false);
     if (this.idle) return;
     for (const key of STYLE_VARS) document.body.style.removeProperty(`--tvj-${key}`);
     for (const key of ['wallpaper', 'wallpaper-dim']) document.body.style.removeProperty(`--tvj-${key}`);
@@ -1221,10 +1310,12 @@ class TrueVisionJournalPlugin extends Plugin {
     document.body.classList.remove('tvj-custom', 'tvj-wallpaper', 'tvj-wallvideo', 'tvj-wallfit', 'tvj-metal');
     delete document.body.dataset.tvjWallInk;
     stopBeat(); // the music glow
+    edDetachParallax();
+    sweepBody(document.body); // turned off, the journal leaves nothing of its own on Obsidian's window
   }
 
   openDashboard() {
-    return isLiquid() ? this.openDashboardTab('overview') : this.openView(VIEW_TYPE);
+    return this.openDashboardTab('overview');
   }
 
   /** Opens the Journal's trade list showing the trades a chart row stands for: the same accounts and period as
@@ -1238,7 +1329,7 @@ class TrueVisionJournalPlugin extends Plugin {
     smoothly(() => view.render(), 'swap');
   }
 
-  /** Opens the dashboard on one of its tabs (Liquid's Analytics is its own tab there) */
+  /** Opens the dashboard on one of its tabs (Analytics is its own tab there) */
   async openDashboardTab(tab) {
     const open = () => { const l = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0]; return l && l.view && l.view.render ? l.view : null; };
     const before = open();
@@ -1318,16 +1409,6 @@ lyricsFor(now) {
     const key = `${now.title}|${now.by || ''}`.toLowerCase();
     this.lyricCache = this.lyricCache || new Map();
     if (this.lyricCache.has(key)) return this.lyricCache.get(key);
-    const disk = (() => {
-      if (!canRunTools(this.app)) return null;
-      try {
-        const c = this.audioCache();
-        const file = c.path.join(c.dir, 'lyrics.json');
-        if (!this.lyricsKept) { try { this.lyricsKept = JSON.parse(c.fs.readFileSync(file, 'utf8')); } catch (e) { this.lyricsKept = {}; } }
-        return { get: () => this.lyricsKept[key], put: (lines) => { this.lyricsKept[key] = lines; const keys = Object.keys(this.lyricsKept); for (const k of keys.slice(0, Math.max(0, keys.length - 300))) delete this.lyricsKept[k]; c.fs.writeFileSync(file, JSON.stringify(this.lyricsKept)); } };
-      } catch (e) { return null; }
-    })();
-    if (disk && Array.isArray(disk.get()) && disk.get().length) { const kept = Promise.resolve(disk.get()); this.lyricCache.set(key, kept); return kept; }
     const ask = async (params) => {
       if (typeof requestUrl !== 'function') return [];
       const url = `https://lrclib.net/api/search?${new URLSearchParams(params).toString()}`;
@@ -1344,14 +1425,16 @@ lyricsFor(now) {
       return synced[0] || null;
     };
     const found = (async () => {
+      const kept = await keptLyrics(key);
+      if (kept) return kept;
       const length = Number(now.duration) || 0;
       for (const q of queries) {
         try {
           let pick = q.artist ? best(await ask({ track_name: q.track, artist_name: q.artist }), length) : null;
           if (!pick) pick = best(await ask({ q: `${q.track} ${q.artist}`.trim() }), length);
           const lines = pick ? parseLrc(pick.syncedLyrics) : [];
-          if (lines.length) { try { if (disk) disk.put(lines); } catch (e) { /* kept in memory only */ } return lines; }
-        } catch (e) {
+          if (lines.length) { keepLyrics(key, lines); return lines; }
+        } catch {
           // try the next reading
         }
       }
@@ -1621,7 +1704,7 @@ lyricsFor(now) {
     const got = await runTool(this.settings.ytdlp, ['-J', '--flat-playlist', '--no-warnings', '--', link]); // "--": a link can never be read as an option
     if (!got.ok) { if (got.missing) notify('yt-dlp not found: set its path in the plugin settings'); return { title: '', items: [] }; }
     let j;
-    try { j = JSON.parse(got.out); } catch (e) { return { title: '', items: [] }; }
+    try { j = JSON.parse(got.out); } catch { return { title: '', items: [] }; }
     const entries = j._type === 'playlist' ? (j.entries || []) : [j];
     const youtube = /youtube/i.test(String(j.extractor || j.extractor_key || ''));
     const items = entries.filter(Boolean).map((e) => {
@@ -1634,34 +1717,35 @@ lyricsFor(now) {
   /** The folder songs are kept in once fetched, with an index from link to file, so a song heard before starts at
    *  once (no yt-dlp call) and plays without a connection. Kept to the newest 600 MB. */
   audioCache() {
-    const fs = window.require('fs'), path = window.require('path'), os = window.require('os');
-    const dir = path.join(os.tmpdir(), 'tvj-music');
+    const fs = desktopFs();
+    if (!fs) throw new Error('songs are only kept on a computer'); // each caller goes on without a kept song
+    const dir = desktopPath(desktopTmp(), 'tvj-music');
     fs.mkdirSync(dir, { recursive: true });
-    const indexFile = path.join(dir, 'index.json');
-    if (!this.audioIndex) { try { this.audioIndex = JSON.parse(fs.readFileSync(indexFile, 'utf8')); } catch (e) { this.audioIndex = {}; } }
-    const save = () => { try { fs.writeFileSync(indexFile, JSON.stringify(this.audioIndex)); } catch (e) { /* the cache only speeds things up */ } };
+    const indexFile = desktopPath(dir, 'index.json');
+    if (!this.audioIndex) { try { this.audioIndex = JSON.parse(fs.readFileSync(indexFile, 'utf8')); } catch { this.audioIndex = {}; } }
+    const save = () => { try { fs.writeFileSync(indexFile, JSON.stringify(this.audioIndex)); } catch { /* the cache only speeds things up */ } };
     const trim = () => {
       const all = fs.readdirSync(dir).filter((f) => f !== 'index.json' && f !== 'lyrics.json' && !f.endsWith('.part'))
-        .map((f) => { const st = fs.statSync(path.join(dir, f)); return { f, t: st.mtimeMs, size: st.size }; }).sort((a, b) => b.t - a.t);
+        .map((f) => { const st = fs.statSync(desktopPath(dir, f)); return { f, t: st.mtimeMs, size: st.size }; }).sort((a, b) => b.t - a.t);
       let bytes = 0;
-      for (const x of all) { bytes += x.size; if (bytes > 600 * 1024 * 1024) fs.rmSync(path.join(dir, x.f), { force: true }); }
-      for (const [link, f] of Object.entries(this.audioIndex)) if (!fs.existsSync(path.join(dir, f))) delete this.audioIndex[link];
+      for (const x of all) { bytes += x.size; if (bytes > 600 * 1024 * 1024) fs.rmSync(desktopPath(dir, x.f), { force: true }); }
+      for (const [link, f] of Object.entries(this.audioIndex)) if (!fs.existsSync(desktopPath(dir, f))) delete this.audioIndex[link];
       save();
     };
-    return { fs, path, dir, save, trim };
+    return { fs, dir, save, trim };
   }
   /** A kept song as something the player can play (or null when it is not kept). */
   cachedAudio(link) {
     try {
       const c = this.audioCache();
       const f = this.audioIndex[link];
-      if (!f || !c.fs.existsSync(c.path.join(c.dir, f))) return null;
+      if (!f || !c.fs.existsSync(desktopPath(c.dir, f))) return null;
       const now = new Date();
-      c.fs.utimesSync(c.path.join(c.dir, f), now, now); // most recently used: kept longest
+      c.fs.utimesSync(desktopPath(c.dir, f), now, now); // most recently used: kept longest
       const ext = f.split('.').pop().toLowerCase();
       const type = ext === 'mp3' ? 'audio/mpeg' : ext === 'opus' || ext === 'webm' ? 'audio/webm' : ext === 'ogg' ? 'audio/ogg' : 'audio/mp4';
-      return URL.createObjectURL(new Blob([c.fs.readFileSync(c.path.join(c.dir, f))], { type }));
-    } catch (e) {
+      return URL.createObjectURL(new Blob([c.fs.readFileSync(desktopPath(c.dir, f))], { type }));
+    } catch {
       return null;
     }
   }
@@ -1674,9 +1758,9 @@ lyricsFor(now) {
     const job = (async () => {
       const c = this.audioCache();
       const name = String(id || Date.now()).replace(/[^\w-]/g, '').slice(0, 80);
-      const dl = await runTool(s.ytdlp, [...pre, '-f', 'bestaudio[ext=m4a]/bestaudio/best', '-N', '16', '--no-playlist', '--no-warnings', '--no-part', '-o', c.path.join(c.dir, `${name}.%(ext)s`), '--print', 'after_move:filepath', '--', link]);
+      const dl = await runTool(s.ytdlp, [...pre, '-f', 'bestaudio[ext=m4a]/bestaudio/best', '-N', '16', '--no-playlist', '--no-warnings', '--no-part', '-o', desktopPath(c.dir, `${name}.%(ext)s`), '--print', 'after_move:filepath', '--', link]);
       if (!dl.ok || !dl.out.trim()) return false;
-      this.audioIndex[link] = c.path.basename(dl.out.trim().split('\n').pop().trim());
+      this.audioIndex[link] = desktopName(dl.out.trim().split('\n').pop().trim());
       c.trim();
       return true;
     })().catch(() => false).finally(() => this.keeping.delete(link));
@@ -1690,9 +1774,9 @@ lyricsFor(now) {
     try {
       const c = this.audioCache();
       if (!this.audioIndex[link] && !await this.keepAudio(link)) return null;
-      const buf = c.fs.readFileSync(c.path.join(c.dir, this.audioIndex[link]));
+      const buf = c.fs.readFileSync(desktopPath(c.dir, this.audioIndex[link]));
       return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-    } catch (e) {
+    } catch {
       return null;
     }
   }
@@ -1751,11 +1835,11 @@ lyricsFor(now) {
     if (!ms || typeof MediaMetadata === 'undefined' || !item) return;
     if (this.mediaFor !== item.link) {
       this.mediaFor = item.link;
-      try { ms.metadata = new MediaMetadata({ title: item.title || '', artist: item.by || '', artwork: item.cover ? [{ src: item.cover, sizes: '512x512' }] : [] }); } catch (e) { /* no media panel here */ }
+      try { ms.metadata = new MediaMetadata({ title: item.title || '', artist: item.by || '', artwork: item.cover ? [{ src: item.cover, sizes: '512x512' }] : [] }); } catch { /* no media panel here */ }
     }
     if (!this.mediaHandlers) {
       this.mediaHandlers = true;
-      const set = (action, run) => { try { ms.setActionHandler(action, run); } catch (e) { /* not offered here */ } };
+      const set = (action, run) => { try { ms.setActionHandler(action, run); } catch { /* not offered here */ } };
       set('play', () => this.linkToggle());
       set('pause', () => this.linkToggle());
       set('nexttrack', () => this.linkStep(1));
@@ -2040,7 +2124,7 @@ lyricsFor(now) {
   linkOpen(link, mode) {
     // a YouTube song link keeps only the song: its list, index, radio and start-time parts are dropped
     if (/youtube\.com\/watch/i.test(link) && /[?&]v=/.test(link)) {
-      try { const u = new URL(link); link = `https://www.youtube.com/watch?v=${u.searchParams.get('v')}`; } catch (e) { /* kept as pasted */ }
+      try { const u = new URL(link); link = `https://www.youtube.com/watch?v=${u.searchParams.get('v')}`; } catch { /* kept as pasted */ }
     }
     const q = this.linkState();
     const item = { link, title: '', by: '', cover: '', ...(isCollectionLink(link) ? { collection: true } : {}) };
@@ -2062,26 +2146,6 @@ lyricsFor(now) {
     q.index = index;
     this.linkPlayAt(index);
   }
-
-
-  /** A finished study task, added to <journal folder>/Study/<date>.md. */
-  async logStudy(task, exp) {
-    try {
-      const folder = normalizePath(`${this.settings.folder}/Study`);
-      await this.ensureFolder(folder);
-      const date = isoDay(new Date());
-      const path = normalizePath(`${folder}/${date}.md`);
-      const subject = (HOM_SUBJECTS.find((x) => x.key === task.subject) || {}).name || '';
-      const rarity = (HOM_RARITIES.find((r) => r.key === task.rarity) || {}).label || '';
-      const line = `- [x] **${task.title}** · ${subject} · ${rarity} · ${task.minutes} phút · +${exp} EXP\n  ${task.text}\n`;
-      const file = this.app.vault.getAbstractFileByPath(path);
-      if (file instanceof TFile) await this.app.vault.process(file, (c) => `${c.replace(/\s*$/, '\n')}${line}`);
-      else await this.app.vault.create(path, `# Học ${date}\n\n${line}`);
-    } catch (e) {
-      // the EXP is kept even when the note could not be written
-    }
-  }
-
 
   /** Your playlists, Favorites first (it is always there): [{ id, name, items: [{ link, title, by, cover }] }]. */
   playlists() {
@@ -2124,7 +2188,7 @@ lyricsFor(now) {
         // SoundCloud names a track "Title by Artist": the artist is kept apart
         if (info.by && info.title.endsWith(` by ${info.by}`)) info.title = info.title.slice(0, -(` by ${info.by}`).length);
       }
-    } catch (e) {
+    } catch {
       // the link is kept with its address as its name
     }
     if (!info.title) info.title = String(link).replace(/^https?:\/\/(www\.|m\.)?/, '').slice(0, 80);
@@ -2244,7 +2308,6 @@ lyricsFor(now) {
     paint();
   }
 
-
   /** What the Music pane is playing, for other screens to show (the lobby's music card):
    *  { title, by, cover, playing, time, duration } or null. `controls`: { toggle, previous, next, seek(share) },
    *  any of which may be missing (a radio station has no "next"). */
@@ -2330,7 +2393,7 @@ lyricsFor(now) {
         await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
         doc.destroy();
         return canvas.toDataURL('image/jpeg', 0.88);
-      } catch (e) {
+      } catch {
         return '';
       }
     })();
@@ -2376,7 +2439,7 @@ lyricsFor(now) {
     if (!this.calendarJob) {
       this.calendarJob = (async () => {
         try {
-          const res = await requestUrl({ url: FF_CALENDAR_URL, throw: false });
+          const res = await labWithin(requestUrl({ url: FF_CALENDAR_URL, throw: false }), 15000);
           const rows = res && res.status === 200 ? res.json : null;
           if (!Array.isArray(rows)) return kept;
           const next = { fetchedOn: today, fetchedAt: Date.now(), events: readCalendar(rows) };
@@ -2384,7 +2447,7 @@ lyricsFor(now) {
           await this.saveData(this.settings);
           this.refreshViews();
           return next;
-        } catch (e) {
+        } catch {
           return kept; // offline: the week kept from before, tried again next time
         } finally {
           this.calendarJob = null;
@@ -2400,15 +2463,17 @@ lyricsFor(now) {
     const adapter = this.app.vault.adapter, path = `${this.manifest.dir}/news.json`;
     if (!this.newsKept) {
       let kept = null;
-      try { kept = JSON.parse(await adapter.read(path)); } catch (e) { /* first time */ }
+      try { kept = JSON.parse(await adapter.read(path)); } catch { /* first time */ }
       this.newsKept = kept && Array.isArray(kept.items) ? kept : { items: [], at: 0 };
     }
     if (!force && Date.now() - this.newsKept.at < 15 * 60000) return this.newsKept;
-    const got = await Promise.all(NEWS_FEEDS.map(async ([source, url]) => {
+    // the weeks before the last one are asked for once a day, and only while they are thin
+    const today = isoDay(new Date()), back = this.newsKept.filled === today ? [] : newsBackfill(this.newsKept.items);
+    const got = await Promise.all([...NEWS_FEEDS, ...back].map(async ([source, url]) => {
       try {
-        const res = await requestUrl({ url, headers: { 'User-Agent': 'Mozilla/5.0' }, throw: false });
+        const res = await labWithin(requestUrl({ url, headers: { 'User-Agent': 'Mozilla/5.0' }, throw: false }), 15000);
         return res && res.status === 200 ? readNewsFeed(res.text, source) : [];
-      } catch (e) {
+      } catch {
         return [];
       }
     }));
@@ -2417,25 +2482,27 @@ lyricsFor(now) {
       if (this.newsKept.items.length) return this.newsKept;
       throw new Error(tx('Could not reach the news feeds.'));
     }
-    this.newsKept = { items: mergeNews(this.newsKept.items, fresh), at: Date.now() };
-    try { await adapter.write(path, JSON.stringify(this.newsKept)); } catch (e) { /* shown anyway */ }
+    this.newsKept = { items: mergeNews(this.newsKept.items, fresh), at: Date.now(), filled: today };
+    try { await adapter.write(path, JSON.stringify(this.newsKept)); } catch { /* shown anyway */ }
     return this.newsKept;
   }
 
   /** The lobby's calendar card: the week's events from today on, by day, in this computer's time, with the impact
-   *  and currency to show (kept in the settings). Today's past events are dimmed. */
-  renderCalendarCard(parent) {
+   *  and currency to show (kept in the settings). Today's past events are dimmed. `clockChip` names the clock in the head, where
+   *  another one is on the same screen; `onTick` runs with the countdown's own timer. */
+  renderCalendarCard(parent, { clockChip, onTick } = {}) {
     const s = this.settings, vi = LANG === 'vi';
     const box = parent.createDiv({ cls: 'tvj-card tvj-calendar' });
     const head = box.createDiv({ cls: 'tvj-card-head' });
     head.createDiv({ cls: 'tvj-card-title', text: 'Economic calendar' });
+    if (clockChip) head.createSpan({ cls: 'vk-chip', text: tx('Your computer\'s time') });
     const tools = head.createDiv({ cls: 'tvj-options tvj-calendar-tools' });
     const impacts = Array.isArray(s.calendarImpacts) ? s.calendarImpacts : ['High', 'Medium'];
     const currency = typeof s.calendarCurrency === 'string' ? s.calendarCurrency : 'USD';
     const save = async () => { await this.saveData(s); this.refreshViews(); };
     for (const level of ['High', 'Medium', 'Low']) {
       const on = impacts.includes(level);
-      (isLiquid() ? vkToggle(tools, level, on, null, { tone: level === 'High' ? 'bad' : '', cls: `vk-impact is-${level.toLowerCase()}` }) : tools.createEl('button', { cls: `tvj-chip tvj-impact-chip is-${level.toLowerCase()} ${on ? 'is-on' : ''}`, text: level, attr: { 'aria-pressed': String(on) } }))
+      vkToggle(tools, level, on, null, { tone: level === 'High' ? 'bad' : '', cls: `vk-impact is-${level.toLowerCase()}` })
         .addEventListener('click', () => { s.calendarImpacts = on ? impacts.filter((x) => x !== level) : [...impacts, level]; save(); });
     }
     const pick = tools.createEl('select', { cls: 'dropdown', attr: { 'aria-label': 'Currency' } });
@@ -2473,9 +2540,11 @@ lyricsFor(now) {
         }
       }
       if (this.calendarTick) window.clearInterval(this.calendarTick);
-      if (countdown) {
+      if (countdown || onTick) { // a read above may count minutes even when the filters leave no countdown here
         this.calendarTick = window.setInterval(() => {
-          if (!countdown.isConnected) { window.clearInterval(this.calendarTick); return; }
+          if (!(countdown || box).isConnected) { window.clearInterval(this.calendarTick); return; }
+          if (onTick) onTick();
+          if (!countdown) return;
           const left = nextAt - Date.now();
           if (left <= 0) { window.clearInterval(this.calendarTick); draw(cal); return; } // it has happened: the next one takes over
           countdown.setText(untilText(left));
@@ -2546,7 +2615,7 @@ lyricsFor(now) {
     volumeLine.addEventListener('pointerdown', (e) => {
       volumeHeld = true;
       volumeLine.addClass('is-held');
-      try { volumeLine.setPointerCapture(e.pointerId); } catch (err) { /* the drag still works while over the line */ }
+      try { volumeLine.setPointerCapture(e.pointerId); } catch { /* the drag still works while over the line */ }
       setVolume(volumeAt(e), false);
       e.preventDefault();
     });
@@ -2603,7 +2672,7 @@ lyricsFor(now) {
       if (!canSeek()) return;
       held = true;
       line.addClass('is-held');
-      try { line.setPointerCapture(e.pointerId); } catch (err) { /* the drag still works while over the line */ }
+      try { line.setPointerCapture(e.pointerId); } catch { /* the drag still works while over the line */ }
       show(shareAt(e));
       e.preventDefault();
     });
@@ -2652,90 +2721,62 @@ lyricsFor(now) {
     if (file.path.startsWith(`${this.settings.folder}/`) || this.journalPaths.has(file.path)) return true;
     if (this.source !== 'own' && file.path.startsWith(`${this.source}/`)) return true;
     const fm = cache && cache.frontmatter;
-    return !!(fm && (tradeFromFrontmatter(fm) || gymFromFrontmatter(fm)));
+    return !!(fm && tradeFromFrontmatter(fm));
   }
 
-  /** In Obsidian the card emblems and rank pictures come from the plugin's own folder (art/, listed in
-   *  art/art.json). On a site the site hands them over instead (see setCardArt, setRankArt). */
-  /** The rank pictures, read first and on their own as the plugin starts (the other pictures wait for the
-   *  workspace): every rank on screen waits for them, so the old drawn crest never shows first. */
-  /** The plugin's own typefaces (Inter, Inter Tight, Geist Mono), read once. Done before any screen draws, so
-   *  no screen is set in the system font and then reflowed (and no redraw is needed when they arrive). */
+  /** Load one font file on demand (cached per family+file+style so each face decodes at most once). */
+  async _loadOneFont(family, file, opts) {
+    const key = `${family}|${file}|${(opts && opts.weight) || ''}|${(opts && opts.style) || ''}`;
+    const cache = this._loadedFontKeys || (this._loadedFontKeys = new Map());
+    if (cache.has(key)) return cache.get(key);
+    const dir = this.manifest && this.manifest.dir;
+    const adapter = this.app && this.app.vault && this.app.vault.adapter;
+    const job = (async () => {
+      try {
+        let bytes = null;
+        if (dir && adapter && adapter.readBinary && await adapter.exists(`${dir}/fonts/${file}`)) bytes = await adapter.readBinary(`${dir}/fonts/${file}`);
+        else if (BUNDLED_FONTS_B64[file]) bytes = decodeB64Bytes(BUNDLED_FONTS_B64[file]);
+        if (!bytes) return;
+        const face = new FontFace(family, bytes, opts);
+        const loaded = await face.load();
+        if (this.unloading) return;
+        document.fonts.add(loaded);
+        (this.fontFaces || (this.fontFaces = new Set())).add(loaded);
+      } catch { /* the next font in the family's list is used */ }
+    })();
+    cache.set(key, job);
+    return job;
+  }
+
+  /** Lazy-load only the font(s) required by a specific theme's `face` id (never preload unused theme fonts). */
+  async loadFaceFonts(faceId) {
+    if (!faceId) return;
+    const MAP = {
+      cormorant: [['TJ Cormorant', 'CormorantGaramond-Variable.woff2', '300 700', 'normal']],
+      applepro: [['TJ JetBrains Mono', 'JetBrainsMono-Variable.woff2', '300 700', 'normal']],
+      cursor: [['TJ Instrument Serif', 'InstrumentSerif-Regular.woff2', '400', 'normal'], ['TJ Instrument Serif', 'InstrumentSerif-Italic.woff2', '400', 'italic'], ['TJ Onest', 'Onest-Variable.woff2', '100 900', 'normal'], ['TJ JetBrains Mono', 'JetBrainsMono-Variable.woff2', '300 700', 'normal']],
+      monopo: [['TJ Onest', 'Onest-Variable.woff2', '100 900', 'normal'], ['TJ Instrument Serif', 'InstrumentSerif-Italic.woff2', '400', 'italic'], ['TJ JetBrains Mono', 'JetBrainsMono-Variable.woff2', '300 700', 'normal']],
+    };
+    const specs = MAP[faceId];
+    if (!specs) return;
+    await Promise.all(specs.map(([family, file, weight, style]) => this._loadOneFont(family, file, { weight, style })));
+  }
+
+  /** The plugin's three core typefaces (Inter, Inter Tight, Geist Mono) + the active theme's face only.
+   *  All other theme typefaces stay unloaded until the user switches to that theme. */
   async loadFonts() {
     if (this.fontsDone) return this.fontsDone;
-    const dir = this.manifest && this.manifest.dir;
-    const adapter = this.app.vault.adapter;
     this.fontsDone = (async () => {
-      const load = async (family, file, opts) => {
-        try {
-          let bytes = null;
-          if (dir && adapter && adapter.readBinary && await adapter.exists(`${dir}/fonts/${file}`)) bytes = await adapter.readBinary(`${dir}/fonts/${file}`);
-          else if (BUNDLED_FONTS_B64[file]) bytes = decodeB64Bytes(BUNDLED_FONTS_B64[file]);
-          if (!bytes) return;
-          const face = new FontFace(family, bytes, opts);
-          const loaded = await face.load();
-          if (this.unloading) return;
-          document.fonts.add(loaded);
-          (this.fontFaces || (this.fontFaces = new Set())).add(loaded);
-        } catch (e) { /* the next font in the family's list is used */ }
-      };
-      // every face is read side by side (one after another took the sum of them all, and the intro's face came last)
-      // Vision's three faces (OFL, bundled in fonts/ or embedded at build, variable in weight): Inter for body text, Inter Tight
-      // for the display level, Geist Mono for times and micro-labels. A screen or card drawn before they load would reflow.
-      const all = [['TJ Inter', 'InterVariable.woff'], ['TJ Inter Tight', 'InterTight.ttf'], ['TJ Geist Mono', 'GeistMono-Variable.woff2']].map(([family, file]) => load(family, file, { weight: '100 900', style: 'normal' }));
+      const all = [
+        ['TJ Inter', 'InterVariable.woff'],
+        ['TJ Inter Tight', 'InterTight.woff2'],
+        ['TJ Geist Mono', 'GeistMono-Variable.woff2'],
+      ].map(([family, file]) => this._loadOneFont(family, file, { weight: '100 900', style: 'normal' }));
+      const activeFace = this.settings && THEMES[this.settings.theme] && THEMES[this.settings.theme].face;
+      if (activeFace) all.push(this.loadFaceFonts(activeFace));
       await Promise.all(all);
     })();
     return this.fontsDone;
-  }
-
-  async loadRankArt() {
-    const dir = this.manifest && this.manifest.dir;
-    const adapter = this.app.vault.adapter;
-    const ranks = {};
-    try {
-      if (!dir || !adapter || !adapter.readBinary) return;
-      await this.loadFonts(); // (a no-op when the start-up already did it)
-      if (BUILD_LOOK === 'liquid') return; // Vision has no ranks: nothing else to read here, and nothing to redraw
-      const spec = JSON.parse(await adapter.read(`${dir}/art/art.json`));
-      await Promise.all((spec.ranks || []).map(async (tier) => {
-        try {
-          const url = URL.createObjectURL(new Blob([await adapter.readBinary(`${dir}/art/rank/${tier}.png`)], { type: 'image/png' }));
-          const image = await new Promise((resolve) => { const i = new Image(); i.onload = () => resolve(i); i.onerror = () => resolve(null); i.src = url; });
-          if (image) ranks[tier] = { src: image.src, image };
-        } catch (e) { /* that tier keeps the drawn crest */ }
-      }));
-    // Not ranked yet (too few trades): the set has no picture for that, so the lowest emblem is shown in grey.
-      // Without it an unranked profile fell back to the old drawn crest.
-      if (!ranks.unranked && ranks.iron) {
-        try {
-          const from = ranks.iron.image;
-          const grey = document.createElement('canvas');
-          grey.width = from.width;
-          grey.height = from.height;
-          const g = grey.getContext('2d');
-          g.filter = 'grayscale(1) brightness(0.8)';
-          g.globalAlpha = 0.7;
-          g.drawImage(from, 0, 0);
-          const blob = await new Promise((resolve) => grey.toBlob(resolve, 'image/png'));
-          const url = URL.createObjectURL(blob);
-          const image = await new Promise((resolve) => {
-            const picture = new Image();
-            picture.onload = () => resolve(picture);
-            picture.onerror = () => resolve(null);
-            picture.src = url;
-          });
-          if (image) ranks.unranked = { src: url, image };
-        } catch (e) {
-          // the drawn crest stays for an unranked profile
-        }
-      }
-    } catch (e) {
-      // no pictures: the drawn crests
-    } finally {
-      RANK_ART = { ...ranks, ...RANK_ART };
-      RANK_ART_READY = true;
-      if (BUILD_LOOK !== 'liquid') this.refreshViews();
-    }
   }
 
   async loadBundledArt() {
@@ -2743,7 +2784,7 @@ lyricsFor(now) {
     const adapter = this.app.vault.adapter;
     let spec = null;
     if (dir && adapter && adapter.read) {
-      try { spec = JSON.parse(await adapter.read(`${dir}/art/art.json`)); } catch (e) { spec = null; }
+      try { spec = JSON.parse(await adapter.read(`${dir}/art/art.json`)); } catch { spec = null; }
     }
     const embedded = BUNDLED_ART_DATA;
     const activeSpec = spec || (embedded && embedded.spec);
@@ -2760,12 +2801,10 @@ lyricsFor(now) {
     };
     const load = async (path, type, b64) => {
       if (dir && adapter && adapter.readBinary && path) {
-        try { return await imageFromBytes(await adapter.readBinary(path), type); } catch (e) { /* fall through to embedded */ }
+        try { return await imageFromBytes(await adapter.readBinary(path), type); } catch { /* fall through to embedded */ }
       }
       return b64 ? imageFromBytes(decodeB64Bytes(b64), type) : null;
     };
-    const cards = {};
-    const certs = {};
     const firms = {};
     const platforms = {};
     const jobs = [
@@ -2780,47 +2819,9 @@ lyricsFor(now) {
         if (image) platforms[id] = filledLogo(image);
       }),
     ];
-    if (BUILD_LOOK !== 'liquid' && dir) {
-      jobs.push(
-        ...(activeSpec.certs || []).map(async (key) => {
-          const image = await load(`${dir}/art/cert/${key}.jpg`, 'image/jpeg');
-          if (image) certs[key] = image;
-        }),
-        ...Object.entries(activeSpec.cards || {}).map(async ([key, card]) => {
-          const image = await load(`${dir}/art/card/${key}.jpg`, 'image/jpeg');
-          if (image) cards[key] = { ...card, image };
-        }),
-      );
-    }
     await Promise.all(jobs);
-    CARD_ART = cards;
-    ART_CACHE.clear();
-    CERT_ART = certs;
     FIRM_LOGOS = firms;
     PLATFORM_LOGOS = platforms;
-    await this.loadCertPicture();
-    if (BUILD_LOOK !== 'liquid') this.refreshViews(); // Vision's main screens do not show this art: no redraw
-  }
-
-  /** Your rank over all your own trades, with penalties: what card designs and the trophy room go by. */
-  ownRank() {
-    const s = this.settings;
-    // kept until a note changes (the data cache is emptied then) or a setting it reads does: the lobby, every card
-    // dialog and the skin picker ask for it, often several times in one drawing
-    const key = this.inObsidian ? `rank:${JSON.stringify([s.gymTarget, s.journalTarget, s.maxTradesPerDay, s.accountInfo])}` : '';
-    if (key && this.dataCache.has(key)) return this.dataCache.get(key);
-    const rank = this.workOwnRank();
-    if (key) this.dataCache.set(key, rank);
-    return rank;
-  }
-
-  workOwnRank() {
-    const s = this.settings;
-    const trades = this.getTrades('own').map((x) => x.trade);
-    const gym = this.getGymSessions().map((x) => x.session);
-    const streaks = computeStreaks(trades, gym, Math.max(1, Number(s.gymTarget) || 3), Math.max(1, Number(s.journalTarget) || 3));
-    const demo = demoAccountsOf(s.accountInfo); // Demo accounts do not count towards your rank
-    return computeRank(trades.filter((t) => !demo.has(accountName(t))), streaks, { accountInfo: s.accountInfo, accounts: this.allAccounts(trades).filter((a) => a !== NO_ACCOUNT && !demo.has(a)), maxTradesPerDay: s.maxTradesPerDay });
   }
 
   /** Your profile picture: <journal folder>/Profile/avatar.<png|jpg|webp|gif>, if there is one. */
@@ -2833,7 +2834,7 @@ lyricsFor(now) {
   }
 
   /** A background picture you uploaded for one kind of card: <journal folder>/Profile/<name>.<png|jpg|webp>.
-   *  `name` is 'profile-card' or 'gym-card' (the flex card's own picture keeps its older helpers below). */
+   *  `name` is 'vision-card' (behind the share cards) or 'wallpaper' (behind the screens). */
   pictureFile(name) {
     for (const ext of ['png', 'jpg', 'jpeg', 'webp', ...(MOVING_PICTURES.includes(name) ? CARD_VIDEO_EXTS : [])]) {
       const file = this.app.vault.getAbstractFileByPath(normalizePath(`${this.settings.folder}/Profile/${name}.${ext}`));
@@ -2856,7 +2857,7 @@ lyricsFor(now) {
         video.onerror = () => resolve(null);
         video.src = url;
       });
-    } catch (e) {
+    } catch {
       return null;
     }
   }
@@ -2876,7 +2877,7 @@ lyricsFor(now) {
         img.onerror = () => resolve(null);
         img.src = url;
       });
-    } catch (e) {
+    } catch {
       return null;
     }
   }
@@ -2894,7 +2895,7 @@ lyricsFor(now) {
       dirty = true;
     }
     if (dirty) await this.saveData(this.settings);
-    const clear = async () => { for (let old = this.pictureFile(name); old; old = this.pictureFile(name)) await this.app.vault.trash(old, true); };
+    const clear = async () => { for (let old = this.pictureFile(name); old; old = this.pictureFile(name)) await toTrash(this.app, old); };
     if (picked) {
       const ext = (picked.name.split('.').pop() || '').toLowerCase();
       const video = MOVING_PICTURES.includes(name) && CARD_VIDEO_EXTS.includes(ext);
@@ -2915,9 +2916,6 @@ lyricsFor(now) {
   /** Upload / change / remove buttons for one of those pictures, added to `parent`. `after` runs once it changed. */
   pictureButtons(parent, name, after, opts = {}) {
     const has = !!this.pictureFile(name);
-    // the lobby shows the profile card's moving background too: it is drawn again as soon as that changes (the gym
-    // card dialog redraws the lobby itself, once its design is saved)
-    if (name === 'profile-card') { const then = after; after = (...args) => { this.refreshViews(); return then(...args); }; }
     const accept = `image/png,image/jpeg,image/webp${MOVING_PICTURES.includes(name) ? ',video/mp4,video/webm,video/quicktime,.mov,.m4v' : ''}`;
     const input = parent.createEl('input', { attr: { type: 'file', accept, hidden: 'true' } });
     input.addEventListener('change', async () => {
@@ -2925,11 +2923,9 @@ lyricsFor(now) {
     });
     const compact = !!opts.compact;
     parent.createEl('button', { text: tx(has ? (compact ? 'Change' : 'Change background') : (compact ? 'Upload' : 'Upload background')) }).addEventListener('click', () => input.click());
-    if (name === 'profile-card' || name === 'period-card' || name === 'vision-card') {
-      parent.createEl('button', { text: tx(compact ? 'Video link' : 'Use a video link') }).addEventListener('click', () => {
-        new TextPromptModal(this.app, 'Paste a video link (YouTube, TikTok, Instagram…)', '', async (link) => { if (await this.setPictureFromYouTube(name, link)) after(true); }).open();
-      });
-    }
+    parent.createEl('button', { text: tx(compact ? 'Video link' : 'Use a video link') }).addEventListener('click', () => {
+      new TextPromptModal(this.app, 'Paste a video link (YouTube, TikTok, Instagram…)', '', async (link) => { if (await this.setPictureFromYouTube(name, link)) after(true); }).open();
+    });
     if (opts.extra) opts.extra(parent, has);
     if (has) {
       const rm = parent.createEl('button', compact ? { cls: 'tvj-lq-icon-btn tvj-vc-rm-btn', attr: { 'aria-label': tx('Remove background'), title: tx('Remove background') } } : { text: tx('Remove background') });
@@ -2939,60 +2935,7 @@ lyricsFor(now) {
     return has;
   }
 
-  /** The picture behind the "Your picture" card: <journal folder>/Profile/card.<png|jpg|webp>, if there is one. */
-  cardPictureFile() {
-    for (const ext of ['png', 'jpg', 'jpeg', 'webp', ...CARD_VIDEO_EXTS]) {
-      const file = this.app.vault.getAbstractFileByPath(normalizePath(`${this.settings.folder}/Profile/card.${ext}`));
-      if (file instanceof TFile) return file;
-    }
-    return null;
-  }
 
-  /** The card picture, loaded and ready to draw; null when there is none or it cannot be read. A video background
-   *  comes back as a <video> stopped on its first frame: drawn once it is a still, played it is a moving card. */
-  async cardPicture() {
-    const file = this.cardPictureFile();
-    if (!file) return null;
-    if (CARD_VIDEO_EXTS.includes(file.extension)) return this.loadVideo(file);
-    try {
-      const type = `image/${file.extension === 'jpg' ? 'jpeg' : file.extension}`;
-      const url = URL.createObjectURL(new Blob([await this.app.vault.readBinary(file)], { type }));
-      return await new Promise((resolve) => {
-        const img = new Image();
-        img.onload = () => resolve(img);
-        img.onerror = () => resolve(null);
-        img.src = url;
-      });
-    } catch (e) {
-      return null;
-    }
-  }
-
-  /** Replaces the card picture with a picked image file and switches to that design (pass null to remove it). */
-  async setCardPicture(picked) {
-    this.settings.cardYouTube = ''; // a new background replaces a YouTube one (setCardPictureFromYouTube sets it again)
-    this.settings.cardTikTok = '';
-    const clear = async () => { for (let old = this.cardPictureFile(); old; old = this.cardPictureFile()) await this.app.vault.trash(old, true); };
-    if (picked) {
-      const ext = (picked.name.split('.').pop() || '').toLowerCase();
-      const video = CARD_VIDEO_EXTS.includes(ext);
-      if (!video && !/^(png|jpe?g|webp)$/.test(ext)) { notify('Pick a PNG, JPG or WebP picture, or an MP4, WebM or MOV video.'); return false; }
-      if (!video && picked.size > 8 * 1024 * 1024) { notify('That picture is over 8 MB — pick a smaller one.'); return false; }
-      if (video && picked.size > 80 * 1024 * 1024) { notify('That video is over 80 MB — pick a shorter one.'); return false; }
-      const data = await picked.arrayBuffer();
-      await clear();
-      const folder = normalizePath(`${this.settings.folder}/Profile`);
-      await this.ensureFolder(folder);
-      await this.app.vault.createBinary(normalizePath(`${folder}/card.${ext}`), data);
-      this.settings.cardSkin = 'custom';
-    } else {
-      await clear();
-      if (this.settings.cardSkin === 'custom') this.settings.cardSkin = 'classic';
-    }
-    await this.saveData(this.settings);
-    this.refreshViews();
-    return true;
-  }
 
   /** A YouTube video's cover picture as bytes (the largest there is), or null when it cannot be had. */
   async youtubeCover(id) {
@@ -3002,44 +2945,11 @@ lyricsFor(now) {
         const response = await requestUrl({ url, throw: false });
         const data = response.status === 200 ? response.arrayBuffer : null;
         if (data && data.byteLength > 2000) return data;
-      } catch (e) {
+      } catch {
         // try the next size
       }
     }
     return null;
-  }
-
-  /** Uses a YouTube video as the flex card's background: the video plays behind the card in its dialog, and its
-   *  cover picture is what stills of the card use. `link` is any address of the video. */
-  async setCardPictureFromYouTube(link) {
-    // on a computer with yt-dlp the video itself is downloaded and becomes the card's video file: it plays with its
-    // sound, and Save video renders it at its full size. Where that cannot be done the video plays in a frame.
-    if (canRunTools(this.app) && isVideoUrl(String(link || '').trim())) {
-      const taken = await this.cardVideoFromLink(String(link).trim());
-      if (taken !== null) return taken;
-    }
-    if (isTikTok(link)) return this.setCardPictureFromTikTok(link);
-    const id = (youtubeTarget(link) || {}).video;
-    if (!id) { notOnYouTube(this.app, link); return false; }
-    const data = await this.youtubeCover(id);
-    if (!data) { notify('The cover of that video could not be downloaded.'); return false; }
-    if (!await this.setCardPicture({ name: 'cover.jpg', size: data.byteLength, arrayBuffer: async () => data })) return false;
-    this.settings.cardYouTube = id;
-    await this.saveData(this.settings);
-    this.refreshViews(); // the lobby's member card plays it too
-    return true;
-  }
-
-  /** The same with a TikTok video. TikTok's own "oEmbed" address (made for showing a link) tells which video a
-   *  link is, short share links included, and where its cover is. */
-  async setCardPictureFromTikTok(link) {
-    const found = await this.tiktokVideo(link);
-    if (!found) return false;
-    if (!await this.setCardPicture({ name: 'cover.jpg', size: found.cover.byteLength, arrayBuffer: async () => found.cover })) return false;
-    this.settings.cardTikTok = found.id;
-    await this.saveData(this.settings);
-    this.refreshViews(); // the lobby's member card plays it too
-    return true;
   }
 
   /** Which video a TikTok link is and its cover picture, as { id, cover }; null (with a notice) when it cannot be had. */
@@ -3049,7 +2959,7 @@ lyricsFor(now) {
         const response = await requestUrl({ url, throw: false });
         if (response.status !== 200) return null;
         return kind === 'binary' ? response.arrayBuffer : kind === 'text' ? response.text : response.json;
-      } catch (e) {
+      } catch {
         return null; // not reachable, or not the kind of answer asked for
       }
     };
@@ -3087,7 +2997,7 @@ lyricsFor(now) {
     return { id, cover: data };
   }
 
-  /** The same for one of the other backgrounds (see pictureFile), e.g. 'profile-card'. */
+  /** The same for one of the other backgrounds (see pictureFile), e.g. 'vision-card'. */
   async setPictureFromYouTube(name, link) {
     // on a computer with yt-dlp the video itself is downloaded and becomes the card's video file (see cardVideoFromLink)
     if (MOVING_PICTURES.includes(name) && canRunTools(this.app) && isVideoUrl(String(link || '').trim())) {
@@ -3111,163 +3021,6 @@ lyricsFor(now) {
     this.settings.pictureYouTube = { ...(this.settings.pictureYouTube || {}), [name]: id };
     await this.saveData(this.settings);
     return true;
-  }
-
-  /** The card designs as buttons. "Your picture" opens the file picker until a picture exists; after that it has
-   *  its own change / remove buttons. `after` runs when the choice changed (the views are refreshed already). */
-  renderSkinPicker(parent, rank, after, { single = false } = {}) {
-    const settings = this.settings;
-    const own = this.source === 'own';
-    // the ticket is one trade's design: offered only on a single trade's card
-    const open = unlockedSkins(rank).filter((k) => (single || !k.single) && !(k.vision && !isLiquid())).map((k) => k.key); // Report: Vision only
-    const hasPicture = !!this.cardPictureFile();
-    const chosen = open.includes(settings.cardSkin) && (settings.cardSkin !== 'custom' || hasPicture) ? settings.cardSkin : 'classic';
-    const done = () => { if (after) after(); };
-    const input = parent.createEl('input', { attr: { type: 'file', accept: 'image/png,image/jpeg,image/webp,video/mp4,video/webm,video/quicktime,.mov,.m4v', hidden: 'true' } });
-    input.addEventListener('change', async () => {
-      if (input.files && input.files[0] && await this.setCardPicture(input.files[0])) done();
-    });
-    const picker = parent.createDiv({ cls: 'tvj-skins' });
-    const skinButton = (k) => {
-      const locked = !open.includes(k.key);
-      const b = picker.createEl('button', { cls: `tvj-skin ${k.key === chosen ? 'is-active' : ''} ${locked ? 'is-locked' : ''}`, attr: { 'aria-pressed': String(k.key === chosen) } });
-      const chip = b.createSpan({ cls: 'tvj-skin-chip' });
-      chip.style.background = skinChip(k);
-      if (k.custom && hasPicture && !CARD_VIDEO_EXTS.includes(this.cardPictureFile().extension)) {
-        chip.style.backgroundImage = `url("${this.app.vault.getResourcePath(this.cardPictureFile())}")`;
-        chip.style.backgroundSize = 'cover';
-        chip.style.backgroundPosition = 'center';
-      }
-      const text = b.createSpan({ cls: 'tvj-skin-text' });
-      text.createSpan({ cls: 'tvj-skin-name', text: k.name });
-      const sub = text.createSpan({ cls: 'tvj-tile-sub' });
-      if (locked && !k.custom) {
-        // locked: the rank it unlocks at
-        setIcon(sub.createSpan({ cls: 'tvj-skin-lock' }), 'lock');
-        sub.createSpan({ text: k.tier });
-        b.setAttribute('aria-label', `Unlocks at ${k.tier}`);
-      } else sub.setText(k.custom ? (hasPicture ? 'Your background' : 'Upload a background') : k.fun ? 'Just for fun' : k.from ? `${k.tier} card` : 'Always yours');
-      if (locked || !own) { b.disabled = true; return b; }
-      b.addEventListener('click', async () => {
-        if (k.custom && !hasPicture) { input.click(); return; }
-        settings.cardSkin = k.key;
-        await this.saveData(settings);
-        this.refreshViews();
-        done();
-      });
-      return b;
-    };
-    // your own picture leads the list; the rank designs follow in rank order (Classic is where the ranks start).
-    // The designs anyone can pick, whatever the rank, wait behind one "More designs" slot.
-    const shown = CARD_SKINS.filter((k) => (single || !k.single) && !(k.vision && !isLiquid()));
-    const free = (k) => !k.custom && !k.from && k.key !== 'classic';
-    for (const k of [...shown.filter((k) => k.custom), ...shown.filter((k) => !k.custom && !free(k))]) skinButton(k);
-    const extras = shown.filter(free);
-    if (extras.length) {
-      const inside = extras.find((k) => k.key === chosen);
-      const slot = picker.createEl('button', { cls: `tvj-skin tvj-skin-more ${inside && !this.skinsMore ? 'is-active' : ''}`, attr: { 'aria-expanded': String(!!this.skinsMore) } });
-      const stack = slot.createSpan({ cls: 'tvj-skin-chip tvj-skin-stack' });
-      for (const k of (inside ? [inside, ...extras.filter((x) => x !== inside)] : extras).slice(0, 3).reverse()) stack.createSpan().style.background = skinChip(k);
-      const text = slot.createSpan({ cls: 'tvj-skin-text' });
-      const name = text.createSpan({ cls: 'tvj-skin-name' });
-      const sub = text.createSpan({ cls: 'tvj-tile-sub' });
-      const rows = extras.map(skinButton);
-      const show = () => {
-        name.setText(tx(this.skinsMore ? 'Fewer designs' : 'More designs'));
-        sub.setText(inside && !this.skinsMore ? `${inside.name} · ${tx('chosen')}` : LANG === 'vi' ? `${extras.length} mẫu` : `${extras.length} designs`);
-        slot.setAttribute('aria-expanded', String(!!this.skinsMore));
-        slot.toggleClass('is-open', !!this.skinsMore);
-        slot.toggleClass('is-active', !!inside && !this.skinsMore);
-        for (const r of rows) r.toggleClass('tvj-hidden', !this.skinsMore);
-      };
-      slot.addEventListener('click', () => { this.skinsMore = !this.skinsMore; show(); });
-      show();
-    }
-    if (own) {
-      // your own background: a picture, a video (the card then moves) or the cover of a YouTube video
-      const tools = parent.createDiv({ cls: 'tvj-options tvj-skin-tools' });
-      tools.createEl('button', { text: hasPicture ? 'Change card picture' : 'Upload a picture or video' }).addEventListener('click', () => input.click());
-      tools.createEl('button', { text: 'Use a video link' }).addEventListener('click', () => {
-        new TextPromptModal(this.app, 'Paste a video link (YouTube, TikTok, Instagram…)', '', async (link) => { if (await this.setCardPictureFromYouTube(link)) done(); }).open();
-      });
-      if (hasPicture) tools.createEl('button', { text: 'Remove card picture' }).addEventListener('click', async () => { await this.setCardPicture(null); done(); });
-    }
-    return chosen;
-  }
-
-  /** Draws the flex card in a design; the "Your picture" design is drawn again once its picture has loaded.
-   *  Resolves to that picture (a <video> when the background is a video, so the caller can play it), else null. */
-  paintCard(canvas, trades, title, period, mode, skin, facts, look) {
-    const holder = this.settings.profileName;
-    const drawLook = { ...(look || {}), maskMoney: !!this.settings.hideMoney };
-    if (skin !== 'custom') {
-      drawFlexCard(canvas, trades, title, period, mode, skin, holder, null, facts, undefined, drawLook);
-      return Promise.resolve(null);
-    }
-    // a card with your own picture has no design name to print: it carries your rank instead
-    const rank = this.ownRank();
-    const cardName = rank.ranked && !isLiquid() ? rank.tier : 'Member';
-    drawFlexCard(canvas, trades, title, period, mode, skin, holder, null, facts, cardName, drawLook);
-    return this.cardPicture().then((picture) => {
-      if (picture && canvas.isConnected) drawFlexCard(canvas, trades, title, period, mode, skin, holder, picture, facts, cardName, drawLook);
-      return picture;
-    });
-  }
-
-  /** The flex card's look controls above the canvas: number animation (off / on, replay) and — for the
-   *  "Your picture" design — the text colour. `ctl` is the card's { replay, finish }; `rerender` redraws the dialog. */
-  renderCardLookControls(parent, chosenSkin, ctl, rerender) {
-    const settings = this.settings;
-    const say = (en, vi) => (LANG === 'vi' ? vi : en);
-    const save = async (patch) => { Object.assign(settings, patch); await this.saveData(settings); rerender(); };
-    const segment = (row, label, options, current, pick) => {
-      if (isLiquid()) {
-        vkLabel(row, label);
-        const tabs = vkSwitch(row, options.map((o) => [o.value, o.text]), current, pick, { aria: label });
-        for (const o of options) {
-          if (!o.swatch) continue;
-          const b = tabs.vkTabs.get(o.value);
-          const sw = b.createSpan({ cls: 'vk-swatch' });
-          sw.style.background = o.swatch;
-          b.insertBefore(sw, b.firstChild);
-        }
-        return tabs;
-      }
-      row.createSpan({ cls: 'tvj-seg-label', text: label });
-      const seg = row.createDiv({ cls: 'tvj-seg', attr: { role: 'group', 'aria-label': label } });
-      for (const o of options) {
-        const b = seg.createEl('button', { cls: o.value === current ? 'is-on' : '', attr: { type: 'button', 'aria-pressed': String(o.value === current) } });
-        if (o.swatch) b.createSpan({ cls: 'tvj-seg-swatch' }).style.background = o.swatch;
-        b.createSpan({ text: o.text });
-        b.addEventListener('click', () => { if (o.value !== current) pick(o.value); });
-      }
-      return seg;
-    };
-
-    const animRow = parent.createDiv({ cls: 'tvj-options tvj-look-row' });
-    const animOn = settings.cardAnimate !== false;
-    segment(animRow, say('Number animation', 'Hiệu ứng số'), [{ value: false, text: say('Off', 'Tắt') }, { value: true, text: say('On', 'Bật') }], animOn,
-      (v) => save({ cardAnimate: v }));
-    if (animOn) {
-      const replayText = say('↻ Replay', '↻ Phát lại');
-      (isLiquid() ? vkButton(animRow, replayText, null, { kind: 'quiet' }) : animRow.createEl('button', { text: replayText })).addEventListener('click', () => ctl && ctl.replay());
-    }
-
-    if (chosenSkin !== 'custom') return;
-    const colRow = parent.createDiv({ cls: 'tvj-options tvj-look-row' });
-    const current = settings.cardTextColor || 'auto';
-    const custom = /^#[0-9a-f]{6}$/i.test(settings.cardTextCustom || '') ? settings.cardTextCustom : '#FF6B9D';
-    segment(colRow, say('Text colour', 'Màu chữ'), [
-      { value: 'default', text: say('Default', 'Mặc định'), swatch: '#7CF2B0' },
-      { value: 'auto', text: say('Auto contrast', 'Tự tương phản'), swatch: 'linear-gradient(90deg,#111 50%,#fff 50%)' },
-      { value: 'white', text: say('White', 'Trắng'), swatch: '#FFFFFF' },
-      { value: 'gold', text: say('Gold', 'Vàng'), swatch: '#E9C877' },
-      { value: 'custom', text: say('Custom', 'Tuỳ chọn'), swatch: custom },
-    ], current, (v) => save({ cardTextColor: v }));
-    if (current === 'custom') {
-      const pickEl = colRow.createEl('input', { cls: 'tvj-seg-color', attr: { type: 'color', value: custom, 'aria-label': say('Custom text colour', 'Màu chữ tuỳ chọn') } });
-      pickEl.addEventListener('change', () => save({ cardTextCustom: pickEl.value }));
-    }
   }
 
   /** Draws a year grid (see activityGrid) into a card: month labels, weekday labels, one square per day, a legend.
@@ -3316,7 +3069,7 @@ lyricsFor(now) {
         img.onerror = () => resolve(null);
         img.src = url;
       });
-    } catch (e) {
+    } catch {
       return null;
     }
   }
@@ -3328,12 +3081,12 @@ lyricsFor(now) {
       if (!/^(png|jpe?g|webp|gif)$/.test(ext)) { notify('Pick a PNG, JPG, WebP or GIF picture.'); return; }
       if (picked.size > 5 * 1024 * 1024) { notify('That picture is over 5 MB — pick a smaller one.'); return; }
       const data = await picked.arrayBuffer();
-      for (let old = this.avatarFile(); old; old = this.avatarFile()) await this.app.vault.trash(old, true);
+      for (let old = this.avatarFile(); old; old = this.avatarFile()) await toTrash(this.app, old);
       const folder = normalizePath(`${this.settings.folder}/Profile`);
       await this.ensureFolder(folder);
       await this.app.vault.createBinary(normalizePath(`${folder}/avatar.${ext}`), data);
     } else {
-      for (let old = this.avatarFile(); old; old = this.avatarFile()) await this.app.vault.trash(old, true);
+      for (let old = this.avatarFile(); old; old = this.avatarFile()) await toTrash(this.app, old);
     }
     this.refreshViews();
   }
@@ -3343,7 +3096,7 @@ lyricsFor(now) {
   async deleteAccount(name, withTrades) {
     const items = this.getTrades().filter((x) => accountName(x.trade) === name);
     for (const item of items) {
-      if (withTrades) await this.app.vault.trash(item.file, true);
+      if (withTrades) await toTrash(this.app, item.file);
       else await this.app.fileManager.processFrontMatter(item.file, (fm) => { fm.account = ''; delete fm.accountNote; });
     }
     const s = this.settings;
@@ -3429,7 +3182,7 @@ lyricsFor(now) {
     if (s.lastAccount === from) s.lastAccount = to;
     await this.saveData(s);
     // every open screen showing the old name follows it (else it would show no trades under "All accounts")
-    for (const type of [VIEW_TYPE, JOURNAL_VIEW_TYPE, GYM_VIEW_TYPE, LOBBY_VIEW_TYPE, LOGIC_VIEW_TYPE, TROPHY_VIEW_TYPE, ACCOUNTS_VIEW_TYPE, LESSONS_VIEW_TYPE, SIDEBAR_VIEW_TYPE, GLANCE_VIEW_TYPE, TV_VIEW_TYPE]) {
+    for (const type of [VIEW_TYPE, JOURNAL_VIEW_TYPE, LOBBY_VIEW_TYPE, LOGIC_VIEW_TYPE, ACCOUNTS_VIEW_TYPE, LESSONS_VIEW_TYPE, SIDEBAR_VIEW_TYPE, GLANCE_VIEW_TYPE, TV_VIEW_TYPE]) {
       for (const leaf of this.app.workspace.getLeavesOfType(type)) if (leaf.view && leaf.view.accountScope === `account:${from}`) leaf.view.accountScope = `account:${to}`;
     }
     this.refreshViews();
@@ -3464,69 +3217,6 @@ lyricsFor(now) {
     const name = String(scope || '').startsWith('account:') ? scope.slice('account:'.length) : '';
     if (!this.canRenameAccount(name)) return;
     parent.createEl('button', { text: 'Rename', attr: { 'aria-label': 'Rename this account' } }).addEventListener('click', () => this.askRenameAccount(name, onRenamed));
-  }
-
-  /** Your own picture for a tier, if there is one: <journal folder>/Ranks/<tier>.png (or .webp .jpg .svg),
-   *  e.g. Ranks/gold.png, Ranks/grandmaster.png, Ranks/unranked.png. The plugin ships no rank pictures. */
-  rankImageFile(rank) {
-    const name = (rank.ranked === false ? 'unranked' : rank.tier).toLowerCase();
-    for (const ext of ['png', 'webp', 'jpg', 'jpeg', 'svg']) {
-      const file = this.app.vault.getAbstractFileByPath(normalizePath(`${this.settings.folder}/Ranks/${name}.${ext}`));
-      if (file instanceof TFile) return file;
-    }
-    return null;
-  }
-
-  /** Emblem for the lobby: your picture when the Ranks folder has one for this tier, the drawn crest otherwise. */
-  emblemEl(rank, size, plain) {
-    const file = this.rankImageFile(rank);
-    const art = file ? null : rankArtOf(rank);
-    // the rank pictures load a moment after the screens are first drawn: until then the spot stays empty (the old
-    // drawn crest would flash up and be swapped for the picture)
-    if (!file && !art) {
-      if (RANK_ART_READY) return emblemSvg(rank, size);
-      const spot = document.createElement('div');
-      spot.className = 'tvj-emblem tvj-emblem-wait';
-      spot.setAttribute('style', `width: ${size}px; height: ${size}px`);
-      return spot;
-    }
-    const wrap = document.createElement('div');
-    wrap.className = 'tvj-emblem tvj-emblem-img';
-    wrap.style.width = `${size}px`;
-    const img = wrap.createEl('img', { attr: { src: file ? this.app.vault.getResourcePath(file) : art.src, alt: rank.label || rank.tier } });
-    img.style.maxHeight = `${Math.round(size * 0.82)}px`;
-    if (rank.division && !plain) {
-      const pips = wrap.createDiv({ cls: 'tvj-pips' });
-      const lit = DIVISIONS.indexOf(rank.division) + 1;
-      for (let k = 0; k < DIVISIONS.length; k++) pips.createEl('i', { cls: k < lit ? 'is-lit' : '' });
-    }
-    return wrap;
-  }
-
-  /** The same picture as a loaded image for the profile card (read from the vault, so the canvas stays exportable). */
-  async rankPicture(rank) {
-    if (this.rankArtLoading) await this.rankArtLoading; // the picture, never the old crest while it loads
-    const file = this.rankImageFile(rank);
-    if (!file) { const art = rankArtOf(rank); return art ? art.image : null; }
-    try {
-      const type = file.extension === 'svg' ? 'image/svg+xml' : `image/${file.extension === 'jpg' ? 'jpeg' : file.extension}`;
-      const url = URL.createObjectURL(new Blob([await this.app.vault.readBinary(file)], { type }));
-      return await new Promise((resolve) => {
-        const img = new Image();
-        img.onload = () => resolve(img);
-        img.onerror = () => resolve(null);
-        img.src = url;
-      });
-    } catch (e) {
-      return null;
-    }
-  }
-
-  /** The tour of the journal: the screen dimmed, each button to know lit in turn with a note (see JournalTour). */
-  startTour() {
-    if (this.tour && this.tour.layer) this.tour.end();
-    this.tour = new JournalTour(this);
-    this.tour.start();
   }
 
   /** While Hide P&L is on, every piece of text on the journal's screens and dialogs that shows an amount of money
@@ -3582,33 +3272,6 @@ lyricsFor(now) {
     this.refreshViews();
   }
 
-  /** The same strip at the top of every screen: which screen this is, and one click to the others. */
-  /** The Volt tape: today's P&L and trades, the streak and the account, repeated twice so it loops without a seam. */
-  neoTape() {
-    const today = isoDay(new Date());
-    const all = this.getTrades().map((x) => x.trade);
-    const mine = all.filter((t) => t.date === today);
-    const net = mine.reduce((sum, t) => sum + netPnl(t), 0);
-    const streak = currentStreak(all);
-    const items = [
-      [`${tx('Today')} ${mine.length ? money(Math.round(net)) : '—'}`, false],
-      [`${mine.length} ${tx(mine.length === 1 ? 'trade' : 'trades')}`, true],
-      [`${tx('Streak')} ${streak ? `${Math.abs(streak)}${streak > 0 ? 'W' : 'L'}` : '—'}`, false],
-      [this.settings.lastAccount || tx('All accounts'), true],
-      ['vision', false],
-    ];
-    const tape = createDiv({ cls: 'tvj-tape', attr: { 'aria-hidden': 'true' } });
-    const track = tape.createDiv({ cls: 'tvj-tape-track' });
-    for (let r = 0; r < 2; r++) {
-      const run = track.createDiv({ cls: 'tvj-tape-run' });
-      for (let k = 0; k < 3; k++) for (const [text, soft] of items) {
-        run.createSpan({ cls: `tvj-tape-item${soft ? ' is-soft' : ''}`, text });
-        run.createSpan({ cls: 'tvj-tape-star', text: '✦' });
-      }
-    }
-    return tape;
-  }
-
   liquidHead(parent, nav) {
     const mark = createSpan({ cls: 'tvj-liquid-brand', attr: { 'aria-label': 'Vision' } });
     const word = mark.createSpan({ cls: 'tvj-liquid-mark' });
@@ -3629,12 +3292,10 @@ lyricsFor(now) {
     if (!parent || !parent.parentElement || typeof parent.insertAdjacentElement !== 'function') return;
     const prev = parent.nextElementSibling;
     if (prev && prev.classList && prev.classList.contains('tvj-prio-strip')) prev.remove();
-    if (!isLiquid() || !isPriority(this.settings) || current === VIEW_TYPE) return;
-    if (typeof sessionPhase !== 'function' || typeof glanceOf !== 'function') return;
-    const s = this.settings, today = isoDay(new Date());
-    const win = sessionPhase({ endedByHand: s.sessionEnded === today, startedByHand: s.sessionStarted === today, start: s.sessionStart, end: s.sessionEnd });
-    const trades = this.getTrades().map((x) => x.trade);
-    const g = glanceOf({ trades, accountInfo: s.accountInfo, payouts: s.payouts, lastAccount: s.lastAccount, maxTrades: s.maxTradesPerDay });
+    if (!isPriority(this.settings) || current === VIEW_TYPE) return;
+    if (typeof sessionNow !== 'function' || typeof glanceOf !== 'function') return;
+    const s = this.settings, { day, win, trades } = sessionNow(this);
+    const g = glanceOf({ trades, accountInfo: s.accountInfo, payouts: s.payouts, lastAccount: s.lastAccount, maxTrades: s.maxTradesPerDay, today: day });
     const t = g.today;
     const strip = createDiv({ cls: `tvj-prio-strip is-${win.phase}` });
     const left = strip.createDiv({ cls: 'tvj-prio-strip-meta' });
@@ -3675,21 +3336,16 @@ lyricsFor(now) {
     parent.insertAdjacentElement('afterend', strip);
   }
 
-  liquidTitle(parent, nav) {
-    const old = parent.querySelector(':scope > .tvj-liquid-title');
-    if (old) old.remove();
-    if (typeof labChip === 'function') labChip(parent, this); // the session chip (38q)
-  }
-
   renderNav(parent, current) {
-    // a screen drawn in another window takes the look with it, there and then
+    // a screen drawn in another window takes the theme with it, there and then
     const doc = parent.ownerDocument;
     if (doc && typeof document !== 'undefined' && doc !== document && doc.body) { mirrorBodyTo(doc.body); mirrorFontsTo(doc); }
-    const screens = isLiquid() && isPriority(this.settings) ? priorityScreens(navScreens(true), current) : navScreens(isLiquid());
+    const screens = isPriority(this.settings) ? priorityScreens(navScreens(), current) : visionScreens(this.settings);
+    if (current === 'calendar' && !screens.some(([type]) => type === 'calendar')) current = VIEW_TYPE; // no Calendar in this bar: Dashboard is marked
     const packages = this.reviewPackages();
-    // Vision: each pane keeps one bar (logo, screens, profile); a screen change moves it into the new header and marks the new tab.
+    // each pane keeps one bar (logo, screens, profile); a screen change moves it into the new header and marks the new tab.
     // It is built again only when something it shows has changed.
-    const leaf = isLiquid() && parent.closest ? parent.closest('.workspace-leaf') : null;
+    const leaf = parent.closest ? parent.closest('.workspace-leaf') : null;
     const avatar = leaf && this.source === 'own' ? this.avatarFile() : null;
     const shows = leaf && !packages.length && this.source === 'own' ? JSON.stringify([screens.map(([type, label]) => [type, tx(label)]), isPriority(this.settings), !!this.settings.hideMoney, this.settings.profileName, avatar && this.app.vault.getResourcePath(avatar)]) : '';
     if (leaf && !this.keptBars) this.keptBars = new WeakMap();
@@ -3701,49 +3357,38 @@ lyricsFor(now) {
       return;
     }
     const nav = parent.createDiv({ cls: 'tvj-nav' });
+    monopoPointer(nav);
     nav.tvjCurrent = current;
     const ask = (id) => { nav.tvjAsked = id; nav.tvjAskedAt = Date.now(); };
     let key = 0;
     for (const [type, label] of screens) {
-      // Tu: one button for the two practice screens, Nhẫn and Mở hòm
-      const tu = type === 'tu', here = tu ? TU_VIEW_TYPES.some(([t]) => t === current) : type === current;
+      const here = type === current;
       key += 1;
-      // Neo look: the screen's name drawn big in the Neo lettering over the header, with its number and code
-      if (here && parent.setAttribute) parent.setAttribute('data-tvj-code', `${String(key).padStart(2, '0')} / ${(tu ? 'Tu' : label).toLowerCase().replace(/\s+/g, '_')}.sys`);
-      if (here && parent.prepend && document.body.getAttribute && document.body.getAttribute('data-tvj-look') === 'neo') {
-        const old = parent.querySelector(':scope > .tvj-neo-title');
-        if (old) old.remove();
-        const title = createDiv({ cls: 'tvj-neo-title' });
-        title.appendChild(neoWordmark(tu ? 'tu' : label));
-        title.createSpan({ cls: 'tvj-neo-code', text: `${String(key).padStart(2, '0')} — ${tx(label)} · true journal` });
-        parent.prepend(title);
-      }
       const navButton = nav.createEl('button', { cls: `tvj-nav-item ${here ? 'is-active' : ''}`, attr: { 'data-key': String(key).padStart(2, '0') } });
-      // Liquid: an icon before each name; a narrow bar keeps the icons alone, the name in the tooltip
-      if (isLiquid() && NAV_ICONS[label]) {
+      navButton.tvjScreen = label;
+      // an icon before each name; a narrow bar keeps the icons alone, the name in the tooltip
+      if (NAV_ICONS[label]) {
         setIcon(navButton.createSpan({ cls: 'tvj-nav-icon' }), NAV_ICONS[label]);
         navButton.createSpan({ cls: 'tvj-nav-label', text: tx(label) });
         navButton.setAttribute('aria-label', tx(label));
         // on the desktop TrueVision is Vision's logo in the bottom left corner, not one more word
         if (label === 'TrueVision') { navButton.classList.add('tvj-nav-logo'); navButton.appendChild(liquidLogo(28)); }
-      } else navButton.setText(tu ? 'Tu ▾' : label);
+      } else navButton.setText(label);
       withPill(navButton, here).addEventListener('click', (evt) => {
         const current = navScreenNow(nav); // the bar outlives the screen that built it; a press whose screen is not drawn yet counts as current
-        // Calendar is a tab of the dashboard (no bar item of its own): the Dashboard item is marked there, and takes you back to the overview
+        // Calendar and Analytics are tabs of the dashboard: a press on one opens that tab, a press on Dashboard goes back to the overview
+        if (type === 'calendar') { if (type !== current) { ask(type); this.openDashboardTab('calendar'); } return; }
         const dv = type === VIEW_TYPE && current === VIEW_TYPE ? (this.app.workspace.getLeavesOfType(VIEW_TYPE)[0] || {}).view : null;
         if (dv && dv.tab && dv.tab !== 'overview') { ask(VIEW_TYPE); this.openDashboardTab('overview'); return; }
-        // Liquid: Analytics is the dashboard on its numbers tab, and Dashboard takes it back to the overview
-        if (type === 'analytics' || (type === VIEW_TYPE && current === 'analytics')) { if (type !== current) { ask(type); this.openDashboardTab(type === 'analytics' ? 'analytics' : 'overview'); } return; }
-        if (!tu) { if (type !== current) { ask(type); if (type === VIEW_TYPE) this.openDashboardTab('overview'); else this.openView(type); } return; } // Dashboard always means its overview (a Calendar asked for a moment ago may not be drawn yet)
-        const menu = new Menu();
-        for (const [t, name, icon] of TU_VIEW_TYPES) menu.addItem((i) => i.setTitle(tx(name)).setIcon(icon).setChecked(t === current).onClick(() => { if (t !== current) { ask(t); this.openView(t); } }));
-        menu.showAtMouseEvent(evt);
+        // Analytics is the dashboard on its numbers tab, and Dashboard takes it back to the overview
+        if (type === 'analytics' || (type === VIEW_TYPE && ['analytics', 'calendar'].includes(current))) { if (type !== current) { ask(type); this.openDashboardTab(type === 'analytics' ? 'analytics' : 'overview'); } return; }
+        if (type !== current) { ask(type); if (type === VIEW_TYPE) this.openDashboardTab('overview'); else this.openView(type); } // Dashboard always means its overview (a Calendar asked for a moment ago may not be drawn yet)
       });
     }
-    // Liquid has no lobby, so the profile (picture and name) opens from a round avatar at the end of the bar
-    // (like Liquid Journal: the picture and name sit at the far right of the top bar, the logo at the far left)
-    if (isLiquid() && this.source === 'own') {
+    // the profile (picture and name) opens from a round avatar at the far right of the bar, the logo at the far left
+    if (this.source === 'own') {
       const me = parent.createDiv({ cls: 'tvj-liquid-profile' });
+      brandMark(me, 'tvj-ph-mark'); // seen on a phone's Dashboard only (styles.css): its top bar has no room for the mark
       const name = String(this.settings.profileName || '').trim();
       if (name && name !== 'Trader') me.createSpan({ cls: 'tvj-liquid-profile-name', text: name });
       liquidAvatarButton(this, me);
@@ -3755,55 +3400,14 @@ lyricsFor(now) {
       source.value = this.source;
       source.addEventListener('change', () => this.setSource(source.value));
     }
-    // Liquid: the big wordmark and the screen names, nothing else. Style, Hide P&L, Music and Profile are commands.
-    const liquid = isLiquid();
-    if (liquid) this.liquidHead(parent, nav);
-    else {
-      nav.createEl('button', { text: tx('Style'), cls: 'tvj-nav-item tvj-nav-style', attr: { type: 'button', 'aria-label': tx('Theme and colours') } }).addEventListener('click', () => this.openStyle());
-      const eye = nav.createEl('button', { cls: `tvj-nav-item tvj-nav-eye${this.settings.hideMoney ? ' is-on' : ''}`, text: tx(this.settings.hideMoney ? 'Show P&L' : 'Hide P&L'), attr: { type: 'button', 'aria-label': tx(this.settings.hideMoney ? 'Show P&L' : 'Hide P&L'), title: tx(this.settings.hideMoney ? 'Show P&L' : 'Hide P&L'), 'aria-pressed': String(!!this.settings.hideMoney) } });
-      eye.addEventListener('click', () => {
-        this.toggleHideMoney();
-        eye.setText(tx(this.settings.hideMoney ? 'Show P&L' : 'Hide P&L'));
-        eye.setAttribute('aria-label', tx(this.settings.hideMoney ? 'Show P&L' : 'Hide P&L'));
-        eye.setAttribute('aria-pressed', String(!!this.settings.hideMoney));
-      });
-    }
-    // Neo: a tape strip under the header, today's numbers running across it (Volt: purple and volt; Graphite: solid
-    // dark, glowing in the accent)
-    const oldTape = parent.nextElementSibling;
-    if (oldTape && oldTape.classList && oldTape.classList.contains('tvj-tape')) oldTape.remove();
-    const neoLook = this.settings.uiLook === 'neo' || this.settings.uiLook === 'keycap';
-    if (parent.insertAdjacentElement && neoLook) parent.insertAdjacentElement('afterend', this.neoTape());
+    // the big wordmark and the screen names, nothing else. Style, Hide P&L, Music and Profile are commands.
+    this.liquidHead(parent, nav);
+    attachNavMenus(this, nav);
+    tlWatch(this, nav);
+    if (typeof labChip === 'function') labChip(parent, this); // the session chip (38q), at once on a bar built again
     if (shows) this.keptBars.set(leaf, { shows, nav, nodes: [...parent.children].filter((el) => el.matches('.tvj-nav, .tvj-liquid-profile, .tvj-liquid-brand')) });
     this.renderPriorityStrip(parent, current);
     centreTab(nav);
-  }
-
-  getGymSessions() {
-    const out = [];
-    if (this.source !== 'own') return out; // a package carries trades only
-    const kept = this.inObsidian && this.dataCache.get('gym');
-    if (kept) return kept.slice();
-    for (const file of this.app.vault.getMarkdownFiles()) {
-      const cache = this.app.metadataCache.getFileCache(file);
-      const session = gymFromFrontmatter(cache && cache.frontmatter);
-      if (session) {
-        out.push({ file, session });
-        this.journalPaths.add(file.path);
-      }
-    }
-    this.dataCache.set('gym', out);
-    return out.slice();
-  }
-
-  async createGymNote(g) {
-    const folder = normalizePath(`${this.settings.folder}/Gym`);
-    await this.ensureFolder(folder);
-    let path = normalizePath(`${folder}/${g.date} ${safeName(g.kind)}.md`);
-    for (let n = 2; this.app.vault.getAbstractFileByPath(path); n++) path = normalizePath(`${folder}/${g.date} ${safeName(g.kind)} ${n}.md`);
-    if (g.date) await this.ensureDayNote(g.date, null);
-    await this.ensureGymHub();
-    return this.app.vault.create(path, gymToMarkdown(g, this.settings.folder));
   }
 
   /** Your own review questions for a trade with this P&L (Logic/Losing trade review.md or Winning trade review.md),
@@ -3811,7 +3415,7 @@ lyricsFor(now) {
   async ownReviewSteps(pnl) {
     const file = this.app.vault.getAbstractFileByPath(normalizePath(`${this.settings.folder}/Logic/${pnl >= 0 ? OWN_REVIEW_TREES.win : OWN_REVIEW_TREES.loss}.md`));
     if (!(file instanceof TFile)) return null;
-    try { return stepsFromTree(parseOutline(await this.app.vault.cachedRead(file))); } catch (e) { return null; }
+    try { return stepsFromTree(parseOutline(await this.app.vault.cachedRead(file))); } catch { return null; }
   }
 
   async createLogicNote(name) {
@@ -3825,9 +3429,11 @@ lyricsFor(now) {
     return this.app.vault.create(path, LOGIC_TEMPLATE);
   }
 
+  startSample(force) { return startSample(this, force); }
+
   refreshViews() {
     if (typeof refreshVisionHud === 'function') refreshVisionHud(this);
-    for (const type of [VIEW_TYPE, JOURNAL_VIEW_TYPE, GYM_VIEW_TYPE, LOBBY_VIEW_TYPE, LOGIC_VIEW_TYPE, TROPHY_VIEW_TYPE, ACCOUNTS_VIEW_TYPE, LESSONS_VIEW_TYPE, SIDEBAR_VIEW_TYPE, GLANCE_VIEW_TYPE, TV_VIEW_TYPE]) {
+    for (const type of [VIEW_TYPE, JOURNAL_VIEW_TYPE, LOBBY_VIEW_TYPE, LOGIC_VIEW_TYPE, ACCOUNTS_VIEW_TYPE, LESSONS_VIEW_TYPE, SIDEBAR_VIEW_TYPE, GLANCE_VIEW_TYPE, TV_VIEW_TYPE]) {
       for (const leaf of this.app.workspace.getLeavesOfType(type)) {
         const view = leaf.view;
         if (view && view.render) softRender(view); // a settings change redraws in place, without the entrance
@@ -3923,7 +3529,7 @@ lyricsFor(now) {
       pill.empty();
       pill.setAttribute('aria-label', `${tx('Accounts')}: ${tx(current.name)}`);
       pill.createSpan({ cls: `tvj-scope-dot is-${current.state}` });
-      accentTitle(pill, 'span', current.name, current.kind === 'all' ? 'tvj-scope-name is-label' : 'tvj-scope-name', current.kind === 'all' ? 'last' : 'none'); // "All accounts", as on the Net P&L card
+      accentTitle(pill, 'span', current.name, current.kind === 'all' ? 'tvj-scope-name is-label' : 'tvj-scope-name', 'none'); // plain (One-Accent Rule)
       // the pill only names the choice: the P&L is on the page under it (and in the sheet, for each choice)
       pill.createSpan({ cls: 'tvj-scope-caret', text: '▾' });
     };
@@ -3974,7 +3580,7 @@ lyricsFor(now) {
           const row = sheet.createEl('button', { cls: `tvj-sheet-item tvj-scope-row is-kind-${o.kind} is-state-${o.state}${on ? ' is-on' : ''}`, attr: { role: 'option', 'aria-selected': String(on) } });
           row.createSpan({ cls: `tvj-scope-dot is-${o.state}` });
           const words = row.createSpan({ cls: 'tvj-scope-words' });
-          accentTitle(words, 'span', o.name, o.kind === 'all' ? 'tvj-scope-name is-label' : 'tvj-scope-name', o.kind === 'all' ? 'last' : 'none');
+          accentTitle(words, 'span', o.name, o.kind === 'all' ? 'tvj-scope-name is-label' : 'tvj-scope-name', 'none');
           words.createSpan({ cls: 'tvj-scope-sub', text: tx(o.sub) });
           withCents(row.createSpan({ cls: `tvj-scope-net ${o.net < 0 ? 'tvj-neg' : 'tvj-pos'}` }), o.net);
           const spark = row.createSpan({ cls: `tvj-scope-spark ${o.net < 0 ? 'tvj-neg' : 'tvj-pos'}` });
@@ -4047,7 +3653,9 @@ lyricsFor(now) {
     const parts = normalizePath(folder).split('/');
     for (let i = 1; i <= parts.length; i++) {
       const p = parts.slice(0, i).join('/');
-      if (!this.app.vault.getAbstractFileByPath(p)) await this.app.vault.createFolder(p);
+      if (this.app.vault.getAbstractFileByPath(p)) continue;
+      try { await this.app.vault.createFolder(p); }
+      catch (e) { if (!(await this.app.vault.adapter?.exists(p))) throw e; } // on disk already, only not in Obsidian's own list yet
     }
   }
 
@@ -4064,7 +3672,7 @@ lyricsFor(now) {
 
   /** Closes every pane that belongs to this plugin (notes and other tabs are left alone). */
   closePanes() {
-    for (const type of [VIEW_TYPE, JOURNAL_VIEW_TYPE, LOBBY_VIEW_TYPE, GYM_VIEW_TYPE, LOGIC_VIEW_TYPE, TROPHY_VIEW_TYPE, ACCOUNTS_VIEW_TYPE, LESSONS_VIEW_TYPE, NHAN_VIEW_TYPE, HOM_VIEW_TYPE, TV_VIEW_TYPE]) this.app.workspace.detachLeavesOfType(type);
+    for (const type of [VIEW_TYPE, JOURNAL_VIEW_TYPE, LOBBY_VIEW_TYPE, GYM_VIEW_TYPE, LOGIC_VIEW_TYPE, ACCOUNTS_VIEW_TYPE, LESSONS_VIEW_TYPE, NHAN_VIEW_TYPE, HOM_VIEW_TYPE, TV_VIEW_TYPE]) this.app.workspace.detachLeavesOfType(type);
   }
 
   /** Lays the given panes out left to right. 'note' is the side pane: it becomes the place trade notes and chart
@@ -4073,7 +3681,7 @@ lyricsFor(now) {
    *  leftover panes are closed only after everything opened, so a failure can never leave you with nothing. */
   async applyLayout(panes) {
     const { workspace } = this.app;
-    const mine = [VIEW_TYPE, JOURNAL_VIEW_TYPE, LOBBY_VIEW_TYPE, GYM_VIEW_TYPE, LOGIC_VIEW_TYPE, TROPHY_VIEW_TYPE, ACCOUNTS_VIEW_TYPE, LESSONS_VIEW_TYPE, YOUTUBE_VIEW_TYPE, MUSIC_VIEW_TYPE, TV_VIEW_TYPE];
+    const mine = [VIEW_TYPE, JOURNAL_VIEW_TYPE, LOBBY_VIEW_TYPE, GYM_VIEW_TYPE, LOGIC_VIEW_TYPE, ACCOUNTS_VIEW_TYPE, LESSONS_VIEW_TYPE, YOUTUBE_VIEW_TYPE, MUSIC_VIEW_TYPE, TV_VIEW_TYPE];
     const existing = mine.flatMap((type) => workspace.getLeavesOfType(type));
     const recent = workspace.getMostRecentLeaf ? workspace.getMostRecentLeaf() : null;
     const keep = [];
@@ -4140,17 +3748,25 @@ lyricsFor(now) {
     return adapter && typeof adapter.getFullPath === 'function' ? adapter.getFullPath(inVault) : inVault;
   }
 
+  /** The same folder, made first when it is not there yet: the vault's through Obsidian, one outside the vault with Node. */
+  async madeGifFolder() {
+    const folder = this.gifFolder();
+    if (this.settings.gifFolder) desktopFs().mkdirSync(folder, { recursive: true });
+    else await this.ensureFolder(normalizePath(`${this.settings.folder}/Flex`));
+    return folder;
+  }
+
   /** Saves a GIF there and returns where it is; null when it could not be written. The last one is remembered,
    *  so "Open that folder" can point at it. */
   async saveClip(blob, title, ext) {
     if (!blob) return null;
     try {
       if (this.settings.gifFolder) {
-        const fs = window.require('fs'), path = window.require('path');
-        fs.mkdirSync(this.settings.gifFolder, { recursive: true });
+        const fs = desktopFs();
+        const folder = await this.madeGifFolder();
         const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-        const full = path.join(this.settings.gifFolder, `${stamp} ${safeName(title)}.${ext}`);
-        fs.writeFileSync(full, Buffer.from(await blob.arrayBuffer()));
+        const full = desktopPath(folder, `${stamp} ${safeName(title)}.${ext}`);
+        fs.writeFileSync(full, new Uint8Array(await blob.arrayBuffer()));
         this.lastGif = full;
         return full;
       }
@@ -4159,7 +3775,7 @@ lyricsFor(now) {
       const adapter = this.app.vault.adapter;
       this.lastGif = adapter && typeof adapter.getFullPath === 'function' ? adapter.getFullPath(file.path) : '';
       return file.path;
-    } catch (e) {
+    } catch {
       notify('The file could not be saved in that folder. Pick another one with Location.');
       return null;
     }
@@ -4168,14 +3784,12 @@ lyricsFor(now) {
   /** Shows the GIF folder in the computer's file manager, on the newest GIF when there is one. */
   async openGifFolder() {
     try {
-      const electron = window.require('electron');
+      const electron = desktopElectron();
       const shell = electron.shell || (electron.remote && electron.remote.shell);
-      const fs = window.require('fs');
+      const fs = desktopFs();
       if (this.lastGif && fs.existsSync(this.lastGif)) { shell.showItemInFolder(this.lastGif); return; }
-      const folder = this.gifFolder();
-      fs.mkdirSync(folder, { recursive: true });
-      await shell.openPath(folder);
-    } catch (e) {
+      await shell.openPath(await this.madeGifFolder());
+    } catch {
       notify('The folder could not be opened on this device.');
     }
   }
@@ -4183,14 +3797,14 @@ lyricsFor(now) {
   /** Lets you pick, in the computer's own folder dialog, where GIFs are saved from now on. */
   async chooseGifFolder() {
     try {
-      const remote = window.require('electron').remote;
+      const remote = desktopElectron().remote;
       const picked = await remote.dialog.showOpenDialog({ title: tx('Where to save GIFs'), defaultPath: this.gifFolder(), properties: ['openDirectory', 'createDirectory'] });
       if (picked.canceled || !picked.filePaths || !picked.filePaths[0]) return;
       this.settings.gifFolder = picked.filePaths[0];
       this.lastGif = '';
       await this.saveData(this.settings);
       notify(`${tx('GIFs and videos are saved in:')} ${this.settings.gifFolder}`);
-    } catch (e) {
+    } catch {
       notify('A folder cannot be picked on this device.');
     }
   }
@@ -4225,6 +3839,30 @@ lyricsFor(now) {
     this.refreshViews();
   }
 
+  /** A note's properties as Obsidian has them, or as the note itself has them while Obsidian has not read it yet (see readUnseenNotes). */
+  propertiesOf(file) {
+    const cache = this.app.metadataCache.getFileCache(file);
+    return cache ? cache.frontmatter : (this.readAhead || new Map()).get(file.path);
+  }
+  /** Reads the trade notes that Obsidian has not got to yet: those of an import a moment ago, or every one when the app has just
+   *  started. An import that did not see them would add their trades a second time. */
+  async readUnseenNotes() {
+    const reviews = `${this.reviewsFolder()}/`, { parseYaml } = require('obsidian'), found = new Map();
+    for (const file of this.app.vault.getMarkdownFiles()) {
+      if (file.path.startsWith(reviews) || this.app.metadataCache.getFileCache(file)) continue;
+      const front = (String(await this.app.vault.read(file)).match(/^\ufeff?---\r?\n([\s\S]*?)\r?\n---/) || [])[1] || '';
+      if (/^type:\s*["']?tv-trade/m.test(front)) try { found.set(file.path, parseYaml(front)); } catch { found.set(file.path, { type: 'tv-trade', id: ((front.match(/^id:\s*["']?(.*?)["']?\s*$/m) || [])[1]) || '' }); }
+    }
+    this.readAhead = found;
+    this.dataCache.delete('trades:own');
+  }
+  /** Trade notes that hold no readable trade: a price, size or date in them is missing or no number. { file, id, ids } */
+  unreadableNotes() {
+    const reviews = `${this.reviewsFolder()}/`;
+    return this.app.vault.getMarkdownFiles().filter((f) => !f.path.startsWith(reviews)).map((file) => ({ file, fm: this.propertiesOf(file) }))
+      .filter(({ fm }) => fm && fm.type === 'tv-trade' && !tradeFromFrontmatter(fm)).map(({ file, fm }) => ({ file, id: String(fm.id || ''), ids: importIdsOf(fm) }));
+  }
+
   /** Trades of the journal being looked at. Your own journal is every trade note outside Reviews; a package is
    *  the notes inside its folder. Pass 'own' to get your own journal whatever is being looked at. */
   /** The journal's trades. Missed and backtested trades are left out unless `withUncounted` is set: only the
@@ -4239,8 +3877,7 @@ lyricsFor(now) {
     for (const file of this.app.vault.getMarkdownFiles()) {
       const inReviews = file.path.startsWith(reviews);
       if (which === 'own' ? inReviews : !file.path.startsWith(`${which}/`)) continue;
-      const cache = this.app.metadataCache.getFileCache(file);
-      const trade = tradeFromFrontmatter(cache && cache.frontmatter);
+      const trade = tradeFromFrontmatter(this.propertiesOf(file));
       if (trade) {
         out.push({ file, trade });
         this.journalPaths.add(file.path);
@@ -4256,11 +3893,15 @@ lyricsFor(now) {
     const { vault, metadataCache } = this.app;
     const entries = [];
     const seen = new Set();
+    const links = []; // the links to pictures, as they read inside the package
     let charts = 0, images = 0, bytes = 0;
+    const taken = new Set(), renamed = new Map(); // two notes or pictures can have one name in two folders: in the package the second gets a number
     const add = (file, name, kind) => {
       if (seen.has(file.path)) return;
       seen.add(file.path);
-      entries.push({ file, name, kind });
+      const free = freeName(name, taken);
+      if (free !== name) renamed.set(file.path, free.split('/').pop());
+      entries.push({ file, name: free, kind });
       bytes += file.stat ? file.stat.size : 0;
       if (kind === 'chart') charts++;
       if (kind === 'image') images++;
@@ -4268,7 +3909,11 @@ lyricsFor(now) {
     const addImages = async (owner) => {
       for (const target of linkTargets(await vault.cachedRead(owner))) {
         const linked = metadataCache.getFirstLinkpathDest(target, owner.path);
-        if (linked instanceof TFile && linked.extension !== 'md') add(linked, `Attachments/${linked.name}`, 'image');
+        if (!(linked instanceof TFile) || linked.extension === 'md') continue;
+        add(linked, `Attachments/${linked.name}`, 'image');
+        // a note finds its picture inside the package, by its path there; a drawing by its name
+        const name = renamed.get(linked.path) || linked.name;
+        links.push({ owner: owner.path, target, name: owner.extension === 'md' && !/\.excalidraw\.md$/.test(owner.name) ? `${PKG_MARK}/Attachments/${name}` : name });
       }
     };
     for (const { file } of items) {
@@ -4282,7 +3927,7 @@ lyricsFor(now) {
         await addImages(chart);
       }
     }
-    return { entries, items, charts, images, bytes, withMedia };
+    return { entries, items, charts, images, bytes, withMedia, links };
   }
 
   /** Writes the package to <journal folder>/Exports/<name>.zip. Chart links in the notes are rewritten to point
@@ -4292,11 +3937,14 @@ lyricsFor(now) {
     const enc = new TextEncoder();
     const files = [];
     for (const entry of pack.entries) {
+      const moved = (pack.links || []).filter((l) => l.owner === entry.file.path && l.target !== l.name);
+      const relink = (s) => s.replace(/\[\[([^\]|#]+)/g, (whole, target) => { const l = moved.find((x) => x.target === target.trim()); return l ? `[[${l.name}` : whole; });
+      if (entry.kind !== 'trade' && moved.length) { files.push({ name: entry.name, data: enc.encode(relink(await vault.read(entry.file))) }); continue; }
       if (entry.kind !== 'trade') {
         files.push({ name: entry.name, data: new Uint8Array(await vault.readBinary(entry.file)) });
         continue;
       }
-      let text = await vault.read(entry.file);
+      let text = relink(await vault.read(entry.file));
       const chartPath = this.chartPath(entry.file);
       if (chartPath) text = pack.withMedia ? text.split(chartPath).join(`${PKG_MARK}/Charts/${chartPath.split('/').pop()}`) : text.replace(/\n## Chart\n[^\n]*\n?/, '\n').replace(/^chart:.*\n/m, '');
       files.push({ name: entry.name, data: enc.encode(text) });
@@ -4316,11 +3964,11 @@ lyricsFor(now) {
     const base = this.reviewsFolder();
     let folder = normalizePath(`${base}/${safeName(incoming.manifest.name || 'Package')}`);
     for (let n = 2; vault.getAbstractFileByPath(folder); n++) folder = normalizePath(`${base}/${safeName(incoming.manifest.name || 'Package')} ${n}`);
-    const dec = new TextDecoder();
+    const dec = new TextDecoder(), taken = new Set();
     for (const f of incoming.files) {
       const inner = f.name.slice(incoming.root.length);
       if (!/^(Trades|Charts|Attachments)\/[^/]+$/.test(inner)) continue; // only the three known folders, no nesting
-      const path = normalizePath(`${folder}/${inner}`);
+      const path = normalizePath(`${folder}/${freeName(inner, taken)}`);
       await this.ensureFolder(path.split('/').slice(0, -1).join('/'));
       if (inner.startsWith('Trades/')) await vault.create(path, dec.decode(f.data).split(PKG_MARK).join(folder));
       else if (inner.endsWith('.md')) await vault.create(path, dec.decode(f.data));
@@ -4331,7 +3979,7 @@ lyricsFor(now) {
 
   async deletePackage(path) {
     const folder = this.app.vault.getAbstractFileByPath(path);
-    if (folder) await this.app.vault.trash(folder, true);
+    if (folder) await toTrash(this.app, folder);
     if (this.source === path) this.source = 'own';
     this.refreshViews();
   }
@@ -4385,45 +4033,11 @@ lyricsFor(now) {
         const key = `${x.trade.date}|${x.trade.account || ''}`;
         if (!hubs.has(key)) { hubs.add(key); await this.ensureTradeHubs(x.trade); }
         await this.app.fileManager.processFrontMatter(x.file, (fm) => this.setTradeLinks(fm, x.trade));
-        if (++n % 20 === 0) await new Promise((r) => window.setTimeout(r, 30)); // a breath for the screen
+        if (++n % 20 === 0) await pause(30); // a breath for the screen
       }
       this.settings.tradeLinksAdded = true;
       await this.saveData(this.settings);
       if (n) new Notice(LANG === 'vi' ? `Đã nối ${n} lệnh với ngày và tài khoản của chúng.` : `Linked ${n} trades to their days and accounts.`);
-    } finally {
-      this.linkingOld = false;
-    }
-  }
-
-  /** The Gym note every session links to (Gym/Gym.md), made when first needed. */
-  async ensureGymHub() {
-    const path = normalizePath(`${this.settings.folder}/Gym/Gym.md`);
-    if (this.app.vault.getAbstractFileByPath(path)) return;
-    await this.ensureFolder(normalizePath(`${this.settings.folder}/Gym`));
-    await this.app.vault.create(path, '---\ntype: tv-gym-hub\n---\n');
-  }
-
-  /** Once per vault, as linkOldTrades: every gym session note made before sessions had their links gets them. */
-  async linkOldGym() {
-    if (this.settings.gymHubLinked || this.linkingGym) return;
-    this.linkingGym = true;
-    try {
-      const todo = this.getGymSessions().filter((x) => {
-        const fm = (this.app.metadataCache.getFileCache(x.file) || {}).frontmatter || {};
-        const links = gymLinks(x.session.date, this.settings.folder);
-        return x.session.date && (fm.dayNote !== links.dayNote || fm.gymNote !== links.gymNote);
-      });
-      if (todo.length) await this.ensureGymHub();
-      const days = new Set();
-      let n = 0;
-      for (const x of todo) {
-        if (!days.has(x.session.date)) { days.add(x.session.date); await this.ensureDayNote(x.session.date, null); }
-        await this.app.fileManager.processFrontMatter(x.file, (fm) => Object.assign(fm, gymLinks(x.session.date, this.settings.folder)));
-        if (++n % 20 === 0) await new Promise((r) => window.setTimeout(r, 30));
-      }
-      this.settings.gymHubLinked = true;
-      await this.saveData(this.settings);
-      if (n) new Notice(LANG === 'vi' ? `Đã nối ${n} buổi tập với ngày của chúng.` : `Linked ${n} gym sessions to their days.`);
     } finally {
       this.linkingOld = false;
     }
@@ -4455,11 +4069,13 @@ lyricsFor(now) {
       if (trade.playbook) fm.playbook = trade.playbook; else delete fm.playbook;
       for (const key of ['targets', 'confluences', 'confirmations', 'bonus']) { if (trade[key] && trade[key].length) fm[key] = trade[key]; else delete fm[key]; }
       if (TRADE_POST_LOSS[trade.postLoss]) fm.postLoss = trade.postLoss; else delete fm.postLoss;
-      if (Number.isFinite(trade.mae)) fm.mae = trade.mae; else delete fm.mae;
-      if (Number.isFinite(trade.mfe)) fm.mfe = trade.mfe; else delete fm.mfe;
+      for (const key of ['target', 'moveBe', 'mae', 'mfe']) { if (Number.isFinite(trade[key])) fm[key] = trade[key]; else delete fm[key]; }
       if (trade.exitReason) fm.exitReason = trade.exitReason; else delete fm.exitReason;
       // partial exits: written when the trade says (a trade from the form always does), kept as they are otherwise
       if (Array.isArray(trade.exits)) { if (trade.exits.length > 1) fm.exits = trade.exits; else delete fm.exits; }
+      // pyramid entries and the setup's rules: the form has no field for them, so it leaves them as they are
+      if (Array.isArray(trade.entries)) { if (trade.entries.length > 1) fm.entries = trade.entries; else delete fm.entries; }
+      for (const key of ['rulesKept', 'rulesBroken']) if (Array.isArray(trade[key])) { if (trade[key].length) fm[key] = trade[key]; else delete fm[key]; }
       delete fm.setup;
       this.setTradeLinks(fm, trade);
       this.setTvMark(fm, trade);
@@ -4486,7 +4102,7 @@ lyricsFor(now) {
     if (!(file instanceof TFile)) return {};
     const content = await this.app.vault.read(file);
     const out = daySections(content);
-    const fm = (content.match(/^---\n([\s\S]*?)\n---/) || [])[1] || '';
+    const fm = (content.replace(/\r\n/g, '\n').match(/^---\n([\s\S]*?)\n---/) || [])[1] || '';
     const field = (k) => ((fm.match(new RegExp(`^${k}:\\s*"?([\\w-]+)"?\\s*$`, 'm')) || [])[1]) || '';
     out.bias = field('bias');
     out.outcome = field('outcome');
@@ -4516,7 +4132,7 @@ lyricsFor(now) {
     const old = this.dayShots(date, scope).get(key);
     if (old && old.extension === ext) await this.app.vault.modifyBinary(old, data);
     else {
-      if (old) await this.app.vault.trash(old, true);
+      if (old) await toTrash(this.app, old);
       await this.ensureFolder(this.dayFolder(date, scope));
       await this.app.vault.createBinary(normalizePath(`${this.dayFolder(date, scope)}/${key}.${ext}`), data);
     }
@@ -4524,7 +4140,7 @@ lyricsFor(now) {
   }
   async removeDayShot(date, key, scope) {
     const file = this.dayShots(date, scope).get(key);
-    if (file) await this.app.vault.trash(file, true);
+    if (file) await toTrash(this.app, file);
     await this.writeDayCharts(date, scope);
   }
   /** Rewrites the chart tables of the day note from the pictures in its folder. */
@@ -4532,24 +4148,25 @@ lyricsFor(now) {
     const file = await this.ensureDayNote(date, scope);
     const shots = this.dayShots(date, scope);
     await this.app.vault.process(file, (content) => {
-      const happened = happenedText(daySections(content)['What actually happened']);
+      const now = daySections(content), happened = happenedText(now['What actually happened']);
       const tfs = dayTimeframes(this.settings, shots);
-      return withSection(withSection(content, 'Prediction', predictionBody(shots, tfs)), 'What actually happened', happenedBody(shots, happened, tfs));
+      return withSection(withSection(content, 'Prediction', predictionInto(now.Prediction, shots, tfs)), 'What actually happened', happenedBody(shots, happened, tfs));
     });
   }
-  async writeDaySection(date, heading, text, scope) {
+  // `meet` (see writeKept): what to do when the note was edited elsewhere while the text could not be written
+  async writeDaySection(date, heading, text, scope, meet = new Meeting()) {
     const file = await this.ensureDayNote(date, scope);
-    await this.app.vault.process(file, (content) => withSection(content, heading, text));
+    await this.app.vault.process(file, (content) => withSection(content, heading, meet.text(daySections(content)[heading], text)));
   }
-  async writeDayHappened(date, text, scope) {
+  async writeDayHappened(date, text, scope, meet = new Meeting()) {
     const file = await this.ensureDayNote(date, scope);
     const shots = this.dayShots(date, scope);
-    await this.app.vault.process(file, (content) => withSection(content, 'What actually happened', happenedBody(shots, text, dayTimeframes(this.settings, shots))));
+    await this.app.vault.process(file, (content) => withSection(content, 'What actually happened', happenedBody(shots, meet.text(happenedText(daySections(content)['What actually happened']), text), dayTimeframes(this.settings, shots))));
   }
   /** bias / outcome in the day note's properties ('' removes it). */
-  async writeDayField(date, key, value, scope) {
+  async writeDayField(date, key, value, scope, meet = new Meeting()) {
     const file = await this.ensureDayNote(date, scope);
-    await this.app.fileManager.processFrontMatter(file, (fm) => { if (value) fm[key] = value; else delete fm[key]; });
+    await this.app.fileManager.processFrontMatter(file, (fm) => { const v = meet.pick(fm[key] || '', value); if (v) fm[key] = v; else delete fm[key]; });
   }
   /** A TrueVision answer for `path` ("plan?ticker=QQQ"), through Obsidian's request (the server is plain http, which
    *  the window's own fetch may refuse). Throws a readable error when the server or key is missing, the server cannot
@@ -4564,14 +4181,84 @@ lyricsFor(now) {
     if (this.tvOpt() && !/\/api\/opt\//.test(base)) base = `${base.replace(/^(https?:\/\/[^/]+).*$/i, '$1')}/api/opt/v1`;
     let res;
     try {
-      res = await requestUrl({ url: `${base}/${path}`, headers: { 'X-API-Key': key }, throw: false });
-    } catch (e) {
+      // a server that never answers must not leave the page on "Loading…"
+      res = await labWithin(requestUrl({ url: `${base}/${path}`, headers: { 'X-API-Key': key }, throw: false }), 15000);
+    } catch {
       throw new Error(tx('TrueVision could not be reached.'));
     }
     const bad = tvError(res.status, res.headers && (res.headers['content-type'] || res.headers['Content-Type']));
     if (bad) throw Object.assign(new Error(tx(bad)), { status: res.status });
     return res;
   }
+  /** Whether an order flow key is set. */
+  ofReady() { return !!String(this.settings.ofKey || '').trim(); }
+  /** An Orderflow API answer for `path` ("snapshot?symbol=NQ"). Throws a readable error. */
+  async ofGet(path) {
+    if (!this.ofReady()) throw new Error(tx('Add your order flow key in Settings.'));
+    let res, json = null;
+    try {
+      // a request that never answers would leave the tab on "Loading…" and stop its live refresh
+      res = await labWithin(requestUrl({ url: `${OF_BASE}/${path}`, headers: { 'X-API-Key': String(this.settings.ofKey).trim() }, throw: false }), 15000);
+    } catch {
+      throw new Error(tx('TrueVision could not be reached.'));
+    }
+    try { json = res.json; } catch { json = null; } // an error page is not JSON
+    const bad = ofError(res.status, json);
+    if (bad) throw Object.assign(new Error(tx(bad)), { status: res.status });
+    return json;
+  }
+  /** Everything the Order flow tab shows for NQ or ES: the regular session while it is the running one, the whole session otherwise. What does not
+   *  change in a day (yesterday's profile, the 9:30-10:00 profile, the 16:15 close) is asked for once. */
+  async loadFlow(symbol) {
+    const q = `symbol=${encodeURIComponent(symbol)}`, set = FP_SET[symbol], soft = (p) => this.ofGet(p).catch(() => null);
+    const [snap, levels, big, book] = await Promise.all([this.ofGet(`snapshot?${q}`), soft(`levels?${q}`), soft(`big?${q}&limit=400`), soft(`book?${q}&depth=150`)]);
+    const kind = ofSessionKind(snap), session = snap[kind];
+    if (!session || !session.start_ny) throw new Error(tx('TrueVision has nothing for this yet.'));
+    const at = (ny) => { const [d, t] = String(ny).split(' '); return nyMoment(d, t) / 1000; };
+    const from = at(session.start_ny), to = at(session.end_ny), prev = ofPrevDay(levels, kind), stamp = String((snap.meta || {}).now_ny || '');
+    const kept = this.ofDays = this.ofDays || {}, once = async (key, path) => { if (!kept[key]) { const got = await soft(path); if (got) kept[key] = got; return got; } return kept[key]; };
+    const row = ofRowTicks(session.high - session.low, snap.tick), half = kind === 'rth' && stamp.slice(0, 16) >= `${session.start_ny.slice(0, 10)} 10:01`;
+    const [bars, mate, profile, before, first, foot, vix] = await Promise.all([
+      this.ofGet(`bars?${q}&from=${from}&to=${to}&limit=1500`), soft(`bars?symbol=${set.mate}&from=${from}&to=${to}&limit=1500`),
+      this.ofGet(`profile?${q}&session=${kind}&row=${row}`).catch(() => ({})), prev ? once(`${symbol} ${prev.date} profile`, `profile?${q}&date=${prev.date}&session=rth&row=${set.row}`) : null,
+      half ? once(`${symbol} ${session.start_ny} first`, `footprint?${q}&from=${from}&to=${from + 1740}&tf=5&row=${symbol === 'NQ' ? 4 : 1}`) : null,
+      soft(`footprint?${q}&tf=5&row=${set.row}&limit=8`), this.loadVix(from)]);
+    const step = (symbol === 'NQ' ? 4 : 1) * (snap.tick || 0.25), rows = ofRows(bars);
+    return { symbol, kind, session: { ...session, startMs: from * 1000 }, last: snap.last, status: snap.status, book: snap.book_top10 || {}, depth: book, now: { ny: stamp, ms: at(stamp.slice(0, 16)) * 1000 }, stamp: stamp.slice(0, 16), at: Date.now(), bars: rows, profile, levels,
+      prev, before, ib30: first ? ofValue(ofFootRows(first.bars), step) : null, foot, mate: ofRows(mate), vix, big: ofPaid(ofBig(ofRows(big)), rows) };
+  }
+  /** VIX by the minute since `from` (Yahoo): [{ ms, price }], [] when it will not come. */
+  async loadVix(from) {
+    try {
+      const url = `${YAHOO_CHART}${encodeURIComponent('^VIX')}?period1=${Math.floor(from) - 1800}&period2=${Math.floor(Date.now() / 1000) + 60}&interval=1m&includePrePost=true`;
+      const res = await labWithin(requestUrl({ url, headers: { 'User-Agent': 'Mozilla/5.0' }, throw: false }), 8000);
+      return res.status === 200 ? parseYahooChart(res.json) : [];
+    } catch { return []; }
+  }
+  /** Today's high-impact US news from the calendar already kept: [{ time, title }] in New York time. */
+  flowNews(day) {
+    const cal = this.settings.calendarCache, ny = (at, o) => new Date(at).toLocaleString('en-CA', { timeZone: 'America/New_York', hourCycle: 'h23', ...o });
+    return ((cal && cal.events) || []).filter((e) => e.impact === 'High' && (e.country === 'USD' || e.country === 'All') && ny(e.at, { year: 'numeric', month: '2-digit', day: '2-digit' }).slice(0, 10) === day)
+      .map((e) => ({ time: ny(e.at, { hour: '2-digit', minute: '2-digit' }), title: String(e.title || '') }));
+  }
+  /** The joint plan for loaded flow and an options book (null for none). */
+  flowPlan(d, book) { return d ? fpPlan({ ...d, profile: d.before, book, news: this.flowNews(d.stamp.slice(0, 10)) }) : null; }
+  /** The flow around a trade: minute bars from an hour before its entry to half an hour after, and the large orders within 5 minutes. Past
+   *  windows never change, so they are kept until Obsidian closes. */
+  async loadTradeFlow(t) {
+    const symbol = ofTradeSymbol(t), at = Math.floor(tradeMoments(t).inMs / 60000) * 60, key = `${symbol} ${at}`;
+    this.ofTrades = this.ofTrades || new Map();
+    if (this.ofTrades.has(key)) return this.ofTrades.get(key);
+    const [bars, big] = await Promise.all([this.ofGet(`bars?symbol=${symbol}&from=${at - 3600}&to=${at + 1800}`), this.ofGet(`big?symbol=${symbol}&from=${at - 300}&to=${at + 300}`).catch(() => null)]);
+    const got = { bars: ofRows(bars), big: ofBig(ofRows(big)) };
+    if (got.bars.length && Date.now() / 1000 > at + 1920) {
+      if (this.ofTrades.size >= 60) this.ofTrades.delete(this.ofTrades.keys().next().value);
+      this.ofTrades.set(key, got);
+    }
+    return got;
+  }
+  /** What a trade's page needs to offer its Flow tab, or null (no key, or a market the feed does not cover). */
+  tradeFlow(t) { return this.ofReady() && ofTradeSymbol(t) ? () => this.loadTradeFlow(t) : null; }
   /** The TrueVision plan a day note keeps (its `truevision` property), or null. */
   dayTvPlan(date, scope) {
     const file = this.app.vault.getAbstractFileByPath(this.dayReviewPath(date, scope));
@@ -4586,10 +4273,10 @@ lyricsFor(now) {
     const at = nyMoment(parsed.date, parsed.time);
     try {
       const url = `${YAHOO_CHART}${encodeURIComponent(yahoo)}?period1=${Math.floor(at / 1000) - 900}&period2=${Math.floor(at / 1000) + 600}&interval=1m&includePrePost=true`;
-      const res = await requestUrl({ url, headers: { 'User-Agent': 'Mozilla/5.0' }, throw: false });
+      const res = await labWithin(requestUrl({ url, headers: { 'User-Agent': 'Mozilla/5.0' }, throw: false }), 8000);
       const price = res.status === 200 ? priceAt(parseYahooChart(res.json), at) : null;
       return price ? price / parsed.spot : null;
-    } catch (e) {
+    } catch {
       return null;
     }
   }
@@ -4604,10 +4291,43 @@ lyricsFor(now) {
     if (!parsed) throw new Error(tx('TrueVision has nothing for this yet.'));
     const deep = opt ? tvOptDeep(json, atas) : null;
     if (deep) parsed.levels = [...parsed.levels, ...deep.extra].sort((a, b) => b.k - a.k);
-    const data = tvPlanData({ sent_at: opt ? parsed.sent : json.generated_at }, parsed, await this.tvRatio(parsed));
+    const ratio = (await this.tvRatio(parsed)) || (atas && atas.fut && atas.fut.ratio > 0 ? atas.fut.ratio : null);
+    const data = tvPlanData({ sent_at: opt ? parsed.sent : json.generated_at }, parsed, ratio);
     if (deep) deep.open = await this.loadTvOpen(ticker, parsed.date, parsed.time);
     if (deep && deep.drift) deep.drift.price = await this.tvDriftPrice(ticker, deep.drift.call, data.ratio);
-    return { ...data, book: parsed.book, date: parsed.date, time: parsed.time, net: parsed.net, em: parsed.em, iv: parsed.iv, opt: deep };
+    const book = { ...data, book: parsed.book, date: parsed.date, time: parsed.time, net: parsed.net, em: parsed.em, iv: parsed.iv, opt: deep };
+    if (deep) book.first = await this.keepTvRead(book);
+    return book;
+  }
+  /** The day's first read of a ticker, kept in the plugin's own settings: the first book at or after 09:35 New York time is saved as it was
+   *  said, and once the session is over its outcome is kept too. Returns the kept read ({ ...snapshot, final }) or null. Never touches notes. */
+  async keepTvRead(book) {
+    try {
+      if (!book.date || !book.time || book.time < '09:35' || book.time >= tvCloseAt(book.date)) return (this.settings.tvReads || {})[`${book.ticker} ${book.date}`] || null;
+      const key = `${book.ticker} ${book.date}`, kept = this.settings.tvReads || {};
+      let read = kept[key];
+      if (!read) {
+        const brief = tvBrief(book), since = tvSinceOpen(book.opt.vol, book.opt.open), leaf = tvLeaf(brief, since);
+        read = tvReadSnapshot(brief, tvConfluence(brief, book, since), leaf, book);
+        if (!read) return null;
+        const keys = Object.keys(kept).sort();
+        for (const old of keys.slice(0, Math.max(0, keys.length - 39))) delete kept[old]; // 40 days at most
+        kept[key] = read;
+        this.settings.tvReads = kept;
+        await this.saveData(this.settings);
+      }
+      return read;
+    } catch {
+      return null;
+    }
+  }
+  /** Writes how a kept read ended (its status once the session is over) so the days before it can be counted. */
+  async closeTvRead(read, status) {
+    const kept = this.settings.tvReads || {}, key = `${read.ticker} ${read.date}`;
+    if (!kept[key] || kept[key].final === status) return;
+    kept[key].final = status;
+    this.settings.tvReads = kept;
+    await this.saveData(this.settings);
   }
   /** The future's 1-minute closes over the drift rows' hours (Yahoo), for the line above them; [] when it will not come. */
   async tvDriftPrice(ticker, rows, ratio) {
@@ -4615,9 +4335,9 @@ lyricsFor(now) {
     if (!yahoo || !ratio) return [];
     try {
       const url = `${YAHOO_CHART}${encodeURIComponent(yahoo)}?period1=${rows[0][0]}&period2=${rows[rows.length - 1][0] + 60}&interval=1m&includePrePost=true`;
-      const res = await requestUrl({ url, headers: { 'User-Agent': 'Mozilla/5.0' }, throw: false });
+      const res = await labWithin(requestUrl({ url, headers: { 'User-Agent': 'Mozilla/5.0' }, throw: false }), 8000);
       return res.status === 200 ? parseYahooChart(res.json).map((x) => [x.ms / 1000, x.price]) : [];
-    } catch (e) {
+    } catch {
       return [];
     }
   }
@@ -4683,7 +4403,7 @@ lyricsFor(now) {
         const old = this.app.vault.getAbstractFileByPath(path);
         if (old instanceof TFile) await this.app.vault.modifyBinary(old, r.arrayBuffer); else await this.app.vault.createBinary(path, r.arrayBuffer);
         images.push(path);
-      } catch (e) { /* a picture that will not come is left out */ }
+      } catch { /* a picture that will not come is left out */ }
     }
     return this.saveTrueVisionDay(date, scope, plan, tvPlanData(plan, parsed, ratio), images);
   }
@@ -4692,15 +4412,19 @@ lyricsFor(now) {
   async loadTrueVisionLevels(date, scope) {
     const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
     const past = date === today ? '' : `&date=${date}`;
-    const [res, atas] = await Promise.all([this.tvGet(`snapshot?ticker=QQQ${past}${past ? '&minute=09:30' : ''}`), this.tvGet(`atas?ticker=QQQ${past}`).then((r) => r.json).catch(() => null)]);
+    const [res, now] = await Promise.all([this.tvGet(`snapshot?ticker=QQQ${past}${past ? '&minute=09:30' : ''}`), this.tvGet('atas?ticker=QQQ').then((r) => r.json).catch(() => null)]);
+    const atas = tvAtasOn(now, past ? date : ''); // it always answers for now, whatever date it is asked for
     const json = res.json || {};
     const parsed = tvOptLevels(json);
     if (!parsed) throw new Error(tx('TrueVision has nothing for this yet.'));
     const deep = tvOptDeep(json, atas);
+    if (deep.drift && parsed.date && parsed.time) deep.drift = tvDriftTo(deep.drift, nyMoment(parsed.date, parsed.time) / 1000); // the drift is the whole day's, the levels are 09:30's
     parsed.levels = [...parsed.levels, ...deep.extra].sort((a, b) => b.k - a.k);
     const plan = { sent_at: parsed.sent, mode_name: 'Option levels' };
-    const data = tvPlanData(plan, parsed, await this.tvRatio(parsed));
-    plan.extra = tvOptNoteMarkdown(deep, { ...data, em: parsed.em });
+    const ratio = (await this.tvRatio(parsed)) || (atas && atas.fut && atas.fut.ratio > 0 ? atas.fut.ratio : null);
+    const data = tvPlanData(plan, parsed, ratio);
+    // the calendar is about today, so a past day's note leaves the news out
+    plan.extra = tvOptNoteMarkdown(deep, { ...data, em: parsed.em, date: parsed.date, time: parsed.time }, past ? null : (this.settings.calendarCache || {}).events);
     return this.saveTrueVisionDay(date, scope, plan, data, []);
   }
   /** Writes a loaded plan into the day note (property and section) and marks the day's trades with their levels. */
@@ -4719,16 +4443,16 @@ lyricsFor(now) {
     return data;
   }
   /** Saves one answer of a day's review; the day note is created the first time something is written. */
-  async writeDayAnswer(date, question, text, scope) {
+  async writeDayAnswer(date, question, text, scope, meet = new Meeting()) {
     const path = this.dayReviewPath(date, scope);
     const file = this.app.vault.getAbstractFileByPath(path);
     if (file instanceof TFile) {
-      await this.app.vault.process(file, (content) => withSection(content, question, text));
+      await this.app.vault.process(file, (content) => withSection(content, question, meet.text(daySections(content)[question], text)));
       return;
     }
     if (!String(text || '').trim()) return;
     await this.ensureFolder(this.dayBase(scope));
-    await this.app.vault.create(path, dayNoteMarkdown(date, { [question]: text }, this.dayOwner(scope)));
+    await this.app.vault.create(path, withSection(dayNoteMarkdown(date, {}, this.dayOwner(scope)), question, text));
   }
   /** The dates with a day note in this view. When notes are kept per account, All accounts also marks the days
    *  written on an account or a group, so no note goes missing from the overview. */
@@ -4779,57 +4503,17 @@ lyricsFor(now) {
     }
   }
   /** Rewrites a trade note's ## Thesis or ## Notes section. */
-  async writeTradeSection(file, heading, text) {
-    await this.app.vault.process(file, (content) => withSection(content, heading, text));
-  }
-
-  /** The picture behind the "Your Picture" certificate skin: <journal folder>/Profile/cert-picture.<png|jpg|webp>. */
-  certPictureFile() {
-    for (const ext of ['png', 'jpg', 'jpeg', 'webp']) {
-      const file = this.app.vault.getAbstractFileByPath(normalizePath(`${this.settings.folder}/Profile/cert-picture.${ext}`));
-      if (file instanceof TFile) return file;
-    }
-    return null;
-  }
-
-  /** Loads that picture for drawing (or forgets it when there is none). */
-  async loadCertPicture() {
-    const file = this.certPictureFile();
-    if (!file) { delete CERT_ART['your-picture']; return; }
-    try {
-      const type = `image/${file.extension === 'jpg' ? 'jpeg' : file.extension}`;
-      const url = URL.createObjectURL(new Blob([await this.app.vault.readBinary(file)], { type }));
-      const image = await new Promise((resolve) => {
-        const picture = new Image();
-        picture.onload = () => resolve(picture);
-        picture.onerror = () => resolve(null);
-        picture.src = url;
-      });
-      if (image) CERT_ART['your-picture'] = image;
-    } catch (e) {
-      // unreadable: the skin shows its plain ground
-    }
-  }
-
-  /** Replaces the "Your Picture" certificate picture with a picked file. Returns whether it was done. */
-  async setCertPicture(picked) {
-    const ext = (picked.name.split('.').pop() || '').toLowerCase();
-    if (!/^(png|jpe?g|webp)$/.test(ext)) { notify('Pick a PNG, JPG or WebP picture.'); return false; }
-    if (picked.size > 15 * 1024 * 1024) { notify('That picture is over 15 MB — pick a smaller one.'); return false; }
-    const data = await picked.arrayBuffer();
-    const folder = normalizePath(`${this.settings.folder}/Profile`);
-    await this.ensureFolder(folder);
-    for (let old = this.certPictureFile(); old; old = this.certPictureFile()) await this.app.vault.trash(old, true);
-    await this.app.vault.createBinary(normalizePath(`${folder}/cert-picture.${ext}`), data);
-    await this.loadCertPicture();
-    return true;
+  async writeTradeSection(file, heading, text, meet = new Meeting()) {
+    await this.app.vault.process(file, (content) => withSection(content, heading, meet.text(daySections(content)[heading], text)));
   }
 
   /** A payout certificate as a picture in <journal folder>/Certificates, where the trophy room hangs it. */
   async saveCertificate(canvas, payout) {
     const folder = normalizePath(`${this.settings.folder}/Certificates`);
     await this.ensureFolder(folder);
-    const title = safeName(payout.kind === 'pass' ? `Passed ${payout.account} ${Math.round(Number(payout.amount) || 0)}` : `Payout ${payout.account} ${Math.round(payoutReceived(payout))}`);
+    // with the account off its name stays out of the file's name too
+    const pass = payout.kind === 'pass', place = vcShown(this.settings).account ? payout.account : certPlace(payout, this.settings)[0];
+    const title = safeName([pass ? 'Passed' : 'Payout', place, Math.round(pass ? Number(payout.amount) || 0 : payoutReceived(payout))].filter((x) => x || x === 0).join(' '));
     let path = normalizePath(`${folder}/${payout.date} ${title}.png`);
     for (let k = 2; this.app.vault.getAbstractFileByPath(path); k++) path = normalizePath(`${folder}/${payout.date} ${title} ${k}.png`);
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
@@ -4884,16 +4568,33 @@ lyricsFor(now) {
     await this.updateTradeNote(keep.file, merged);
     await this.app.fileManager.processFrontMatter(keep.file, (fm) => {
       if (partial) fm.exits = merged.exits; else fm.entries = merged.entries;
+      // the numbers of all the rows in it, so none of them is imported again
+      fm.importIds = [...new Set([keep, ...rest].flatMap((x) => [x.trade.id, ...importIdsOf(this.propertiesOf(x.file))]).filter(Boolean))];
       const drawn = rest.find((x) => x.trade.chart);
       if (!fm.chart && drawn) fm.chart = drawn.trade.chart;
     });
     if (extra.length) await this.app.vault.process(keep.file, (content) => withNotesAdded(content, extra.join('\n\n')));
-    for (const x of rest) await this.app.vault.trash(x.file, true);
+    for (const x of rest) await toTrash(this.app, x.file);
   }
 
-  async saveReview(file, answers) {
+  /** The answers of a review, with its rules and tags: `tags` is { rules: { kept, broken } or null, tagged: { setups, mistakes } or null, was }. */
+  async writeReview(file, answers, { rules, tagged, was }, meet) {
+    await this.saveReview(file, answers, meet);
+    if (!(file instanceof TFile) || !(rules || tagged)) return;
+    const listed = (x) => [].concat(x || []).map(String);
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      if (rules) {
+        const no = meet.list(listed(fm.rulesBroken), rules.broken, was.broken), yes = meet.list(listed(fm.rulesKept), rules.kept, was.kept).filter((r) => !no.includes(r));
+        if (yes.length) fm.rulesKept = yes; else delete fm.rulesKept;
+        if (no.length) fm.rulesBroken = no; else delete fm.rulesBroken;
+      }
+      if (tagged) { fm.setups = meet.list(setupsOf(fm), tagged.setups, was.setups); delete fm.setup; fm.mistakes = meet.list(listed(fm.mistakes), tagged.mistakes, was.mistakes); }
+    });
+  }
+  async saveReview(file, answers, meet = new Meeting()) {
     if (!(file instanceof TFile)) return;
-    await this.app.vault.process(file, (content) => withReviewSection(content, answers));
+    const typed = answers.map((a) => `- **${a.question}** ${a.answer}`).join('\n');
+    await this.app.vault.process(file, (content) => { const text = meet.text(daySections(content).Review, typed); return text === typed ? withReviewSection(content, answers) : withSection(content, 'Review', text); });
     await this.app.fileManager.processFrontMatter(file, (fm) => { fm.reviewed = true; });
   }
 }

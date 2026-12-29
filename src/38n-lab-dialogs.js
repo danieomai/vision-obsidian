@@ -1,6 +1,6 @@
 // ---------- Vision: dialogs, confirms, toasts and menus ----------
 // A dialog rises from the button you pressed and sinks back to it; a redraw moves only the content; confirms are
-// a small Vision dialog (labAsk) instead of the browser's. Vision/Liquid with full motion only; elsewhere today's behaviour.
+// a small Vision dialog (labAsk) instead of the browser's. With full motion only.
 // Wraps ThemedModal.open/redraw (19), fadeOutDialog (19), stepIn (19) and VisionPalette.open (38f). Toasts and menus are CSS.
 
 /** Where a dialog starts from: `from` is the pressed point, `box` the dialog's rect. The origin sits inside the dialog; the
@@ -22,20 +22,29 @@ function labPressed() {
   return r.width || r.height ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
 }
 
-/** The backdrop fades first (.2s), then `panel` follows from a small step toward `from` (or today's 16px rise, with no press). */
+function labIsRightDrawer(el) {
+  if (!el || typeof window === 'undefined' || !window.getComputedStyle) return false;
+  return window.getComputedStyle(el).justifyContent === 'flex-end';
+}
+
+/** The backdrop fades first (.2s), then `panel` follows from a small step toward `from` (or slides from the right for docked drawers). */
 function labEnter(panel, bg, from) {
   if (!labMotion() || !panel || !panel.animate || labDrilling) return; // a drill-in grows the dialog out of what was pressed instead
   if (bg && bg.animate) {
-    const fade = bg.animate({ opacity: [0, 1] }, { duration: 200, easing: 'linear', fill: 'both' });
-    window.setTimeout(() => fade.cancel(), 560); // the sheet's own CSS fade has finished by then
+    const fade = bg.animate({ opacity: [0, 1] }, { duration: 160, easing: 'linear', fill: 'both' });
+    window.setTimeout(() => fade.cancel(), 420); // the sheet's own CSS fade has finished by then
   }
-  let dx = 0, dy = 16, scale = 0.985;
+  if (labIsRightDrawer(panel.parentElement)) {
+    panel.animate({ opacity: [0, 1], transform: ['translateX(24px)', 'none'] }, { duration: 210, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'backwards' });
+    return;
+  }
+  let dx = 0, dy = 12, scale = 0.98;
   if (from) {
     const box = panel.getBoundingClientRect();
-    if (box.width) { const p = labPull(from, box); dx = p.dx; dy = p.dy; scale = 0.94; panel.style.transformOrigin = `${p.ox}px ${p.oy}px`; }
+    if (box.width) { const p = labPull(from, box); dx = p.dx; dy = p.dy; scale = 0.955; panel.style.transformOrigin = `${p.ox}px ${p.oy}px`; }
   }
-  panel.animate({ opacity: [0, 1], transform: [`translate(${dx}px, ${dy}px) scale(${scale})`, 'none'] }, { duration: 420, delay: 80, easing: labOut, fill: 'backwards' });
-  window.setTimeout(() => { if (from) panel.style.transformOrigin = ''; }, 560);
+  panel.animate({ opacity: [0, 1], transform: [`translate(${dx}px, ${dy}px) scale(${scale})`, 'none'] }, { duration: 280, delay: 24, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'backwards' });
+  window.setTimeout(() => { if (from) panel.style.removeProperty('transform-origin'); }, 420);
 }
 
 // ----- ThemedModal: rise from the opener, redraw only the content -----
@@ -57,14 +66,16 @@ fadeOutDialog = function (modal) {
   if (!labMotion() || !ghost || ghost === before || !ghost.classList.contains('tvj-ghost')) return;
   const panel = ghost.querySelector('.modal');
   if (!panel || !panel.animate) return;
-  let to = 'translateY(12px) scale(0.985)';
-  if (modal._labFrom) {
+  const rightDrawer = ghost.dataset.tvjDrawer === 'right';
+  let to = rightDrawer ? 'translateX(28px)' : 'translateY(12px) scale(0.985)';
+  if (!rightDrawer && modal._labFrom) {
     const p = labPull(modal._labFrom, panel.getBoundingClientRect());
     panel.style.transformOrigin = `${p.ox}px ${p.oy}px`;
     to = `translate(${p.dx}px, ${p.dy}px) scale(0.94)`;
   }
   panel.animate({ opacity: [1, 0], transform: ['none', to] }, { duration: 200, easing: 'cubic-bezier(0.4, 0, 1, 1)', fill: 'forwards' });
-  ghost.animate({ backgroundColor: ['rgba(6, 8, 12, 0.5)', 'rgba(6, 8, 12, 0)'] }, { duration: 200, delay: 80, easing: 'linear', fill: 'both' });
+  const dim = ghost.style.getPropertyValue('--ghost-dim').trim() || window.getComputedStyle(ghost).backgroundColor || 'rgba(6, 8, 12, 0.5)';
+  ghost.animate({ backgroundColor: [dim, 'transparent'] }, { duration: 200, delay: 80, easing: 'linear', fill: 'both' });
 };
 
 const LAB_TITLES = '.tvj-tf-head > h2, .modal-content > h2:first-child, .modal-title, .vk-modal-title';
@@ -77,7 +88,7 @@ ThemedModal.prototype.redraw = function (draw) {
   const now = this.modalEl.querySelector(LAB_TITLES);
   if (now && now !== was && snap && now.textContent !== oldText && now.textContent.trim()) labSwap(now, snap);
   const keep = now ? [...this.contentEl.children].find((c) => c.contains(now)) : null;
-  for (const c of this.contentEl.children) if (c !== keep && c.animate) c.animate({ opacity: [0, 1], transform: ['translateY(8px)', 'none'] }, { duration: 320, easing: labOut, fill: 'backwards' });
+  for (const c of this.contentEl.children) if (c !== keep && c.animate) c.animate({ opacity: [0, 1], transform: ['translateY(6px)', 'none'] }, { duration: 240, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'backwards' });
   return out;
 };
 const labStepIn = stepIn;
@@ -92,10 +103,10 @@ VisionPalette.prototype.open = function () {
 
 // ----- confirms -----
 /** A small Vision confirm in place of window.confirm: resolves true on the action, false on Keep, Escape or a tap outside.
- *  `Keep` has the focus, so Enter keeps. Outside Vision it is window.confirm. */
+ *  `Keep` has the focus, so Enter keeps. Once the plugin is off (a dialog left open) it is window.confirm. */
 function labAsk(message, opts = {}) {
   const text = tx(message);
-  if (!isLiquid() || typeof document === 'undefined' || !document.body) return Promise.resolve(window.confirm(text));
+  if (!lookOn()) return Promise.resolve(window.confirm(text));
   return new Promise((resolve) => {
     const back = document.activeElement, from = labPressed();
     const layer = document.body.createDiv({ cls: 'tvj-lab-ask', attr: { role: 'alertdialog', 'aria-modal': 'true', 'aria-label': text } });

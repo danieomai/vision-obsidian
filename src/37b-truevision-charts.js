@@ -47,38 +47,41 @@ const tvCut = (s, n) => (s.length > n ? `${s.slice(0, Math.max(1, n - 1))}…` :
 /** The price map: price runs down the page, each key level is a dot (bigger when more measures agree) with its price, name and distance,
  *  the expected move is a shaded band, the spot a bold line. Labels are pulled apart so none overlap. `brief` is tvBrief()'s answer. */
 function tvPriceMap(parent, brief) {
-  const lv = brief.keyLevels.map((l) => ({ px: l.future ?? l.etf, name: tvBriefName(l), role: l.role, pts: l.pts, strength: l.strength || 0, note: l.note }));
+  const lv = brief.keyLevels.map((l) => ({ px: l.future ?? l.etf, at: tvBriefAt(l, tvPx, '–'), name: tvBriefName(l), role: l.role, pts: l.pts, strength: l.strength || 0, note: l.note }));
   const spot = brief.spot, edges = brief.em && brief.em.low != null ? [brief.em.low, brief.em.high] : [];
   const all = [...lv.map((l) => l.px), spot, ...edges];
   const hi = Math.max(...all), lo = Math.min(...all), pad = (hi - lo) * 0.05 || 1;
   const GAP = 24, T = 14, B = 14, H = Math.max(260, (lv.length + 1) * GAP + 60);
   const Y = (p) => T + ((hi + pad - p) / (hi - lo + 2 * pad)) * (H - T - B);
-  const items = [...lv.map((l) => ({ ...l })), { px: spot, name: tx('Spot'), spot: true }].sort((a, b) => b.px - a.px);
-  const label = `${tx('Price map')}: ${items.map((i) => `${i.name} ${tvPx(i.px)}`).join(', ')}`;
-  return tvChart(parent, H, label, (svg, W) => {
+  const items = [...lv.map((l) => ({ ...l })), { px: spot, at: tvPx(spot), name: tx('Spot'), spot: true }].sort((a, b) => b.px - a.px);
+  const label = `${tx('Price map')}: ${items.map((i) => `${i.name} ${i.at}`).join(', ')}`;
+  const column = brief.keyLevels.some((l) => l.span) ? 112 : 80; // the price column holds a range when a row stands for several prices
+  const map = tvChart(parent, H, label, (svg, W) => {
     if (edges.length) {
       const y0 = Y(edges[1]), y1 = Y(edges[0]);
       svgEl(svg, 'rect', { x: 0, y: y0, width: W, height: y1 - y0, class: 'vk-tvb-band' });
-      svgEl(svg, 'line', { x1: 0, x2: W, y1: y0, y2: y0, class: 'vk-tvb-edge' });
-      svgEl(svg, 'line', { x1: 0, x2: W, y1: y1, y2: y1, class: 'vk-tvb-edge' });
     }
     const AX = 14, X0 = 34;
     svgEl(svg, 'line', { x1: AX, x2: AX, y1: T, y2: H - B, class: 'vk-tvb-rail' });
     const ly = tvLabelSpread(items.map((i) => Y(i.px)), GAP, T + 6, H - B - 6);
-    const avail = W - X0 - 80 - 58;
+    const avail = W - X0 - column - 58, clear = (y) => (ly.some((v) => Math.abs(v - y) < 10) ? X0 - 6 : W); // never strike through a label
+    for (const e of edges) svgEl(svg, 'line', { x1: 0, x2: clear(Y(e)), y1: Y(e), y2: Y(e), class: 'vk-tvb-edge' });
     items.forEach((it, i) => {
       const y = Y(it.px), yl = ly[i], g = svgEl(svg, 'g', { class: `vk-tvb-lv${it.spot ? ' is-spot' : ''}${it.role === 'pivot' ? ' is-pivot' : ''}` });
-      svgEl(g, 'title').textContent = it.spot ? `${tx('Spot')} ${tvPx(it.px)}` : `${it.name} · ${tvPx(it.px)} · ${tx(it.role)}. ${it.note || ''}`;
-      const end = ly.some((v) => Math.abs(v - y) < 10) ? X0 - 6 : W; // never strike through a label
+      svgEl(g, 'title').textContent = it.spot ? `${tx('Spot')} ${it.at}` : `${it.name} · ${it.at} · ${tx(it.role)}. ${it.note || ''}`;
+      const end = clear(y);
       if (it.spot) svgEl(g, 'line', { x1: 0, x2: end, y1: y, y2: y, class: 'vk-tvb-spotline' });
       else if (it.role === 'pivot') svgEl(g, 'line', { x1: AX, x2: end, y1: y, y2: y, class: 'vk-tvb-pivot' });
       if (Math.abs(yl - y) > 1) svgEl(g, 'polyline', { points: `${AX},${y} ${AX + 8},${y} ${X0 - 6},${yl}`, class: 'vk-tvb-lead' });
       svgEl(g, 'circle', { cx: AX, cy: y, r: it.spot ? 6 : 3.5 + Math.min(3, it.strength) * 0.9, class: 'vk-tvb-dot' });
-      tvText(g, X0, yl + 4, tvPx(it.px), 'vk-tvb-px');
-      tvText(g, X0 + 80, yl + 4, tvCut(it.name, Math.max(6, Math.floor(avail / 6.2))), 'vk-tvb-name');
+      tvText(g, X0, yl + 4, it.at, 'vk-tvb-px');
+      tvText(g, X0 + column, yl + 4, tvCut(it.name, Math.max(6, Math.floor(avail / 6.2))), 'vk-tvb-name');
       if (!it.spot && it.pts !== null && it.pts !== undefined) tvText(g, W - 4, yl + 4, `${it.pts > 0 ? '+' : it.pts < 0 ? '−' : ''}${Math.abs(Math.round(it.pts))}`, `vk-tvb-dist ${it.pts > 0 ? 'is-up' : 'is-down'}`, 'end');
     });
   }, 'vk-tvb-map');
+  const rest = tvBriefMore(brief);
+  if (rest) parent.createDiv({ cls: 'vk-note', text: rest });
+  return map;
 }
 
 /** A diverging dot gauge: `frac` -1..1, n dots each side of a centre mark; negative fills left in the down colour, positive right in the up colour. */

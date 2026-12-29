@@ -6,26 +6,12 @@
 const CSV_POINT_VALUES = {
   NQ: 20, MNQ: 2, ES: 50, MES: 5, YM: 5, MYM: 0.5, CL: 1000, MCL: 100, GC: 100, MGC: 10, SI: 5000, SIL: 1000,
 };
-const CSV_ALIASES = {
-  id: ['id', 'tradeid', 'trade id'],
-  symbol: ['contractname', 'contract', 'symbol', 'instrument', 'ticker'],
-  enteredAt: ['enteredat', 'entrytime', 'entered', 'opentime', 'entry time', 'open time', 'date'],
-  exitedAt: ['exitedat', 'exittime', 'exited', 'closetime', 'exit time', 'close time'],
-  entry: ['entryprice', 'entry price', 'avgentry', 'open price', 'entry'],
-  exit: ['exitprice', 'exit price', 'avgexit', 'close price', 'exit'],
-  qty: ['size', 'qty', 'quantity', 'contracts', 'volume'],
-  direction: ['type', 'side', 'direction', 'position'],
-  fees: ['fees', 'fee'],
-  commissions: ['commissions', 'commission'],
-  pnl: ['pnl', 'p&l', 'profit', 'profitandloss', 'realizedpnl'],
-};
-const CSV_REQUIRED = ['symbol', 'enteredAt', 'entry', 'exit', 'qty', 'direction'];
 
 /** RFC-4180 style parser: quoted fields, doubled quotes, commas and newlines inside quotes. */
 function parseCsv(text) {
   const rows = [];
   let row = [], cell = '', quoted = false;
-  const src = String(text).replace(/^﻿/, '');
+  const src = String(text).replace(/^\uFEFF/, '');
   for (let i = 0; i < src.length; i++) {
     const ch = src[i];
     if (quoted) {
@@ -50,40 +36,39 @@ function parseCsv(text) {
 function contractRoot(name) {
   const raw = String(name).trim().toUpperCase().replace(/^\//, '');
   const parts = raw.split(/[.\s]/).filter(Boolean);
-  const dotted = raw.includes('.') && parts.length >= 2 ? parts[parts.length - 2] : raw;
+  // the last part is a contract month, not the class of a share (BRK.B) or a broker's ending (US30.cash)
+  const dotted = raw.includes('.') && parts.length >= 2 && /^[FGHJKMNQUVXZ]\d{1,2}$/.test(parts[parts.length - 1]) ? parts[parts.length - 2] : raw;
   const root = dotted.replace(/[FGHJKMNQUVXZ]\d{1,2}$/, '');
   if (root === 'ENQ') return 'NQ';
   if (root === 'EP') return 'ES';
   return root || raw;
 }
 
+/** The words for before and after noon that Windows writes in Vietnamese (SA, CH) and Spanish (a. m., p. m.) -> AM, PM. */
+const plainNoon = (v) => v.replace(/(\d)\s*(?:SA|sáng|a\.\s?m\.)(?![a-z])/i, '$1 AM').replace(/(\d)\s*(?:CH|chiều|tối|p\.\s?m\.)(?![a-z])/i, '$1 PM');
+/** "2026-12-14 09:30:05", "12/14/2026 9:30 AM", "14-12-2026, 09:30" -> { y, mo, d, h, mi, s }; null for a moment that is on no
+ *  calendar or clock (31 February, 25:00). */
+function readStamp(value) {
+  const v = plainNoon(String(value === undefined || value === null ? '' : value).trim());
+  let m = v.match(/^(\d{4})-(\d{2})-(\d{2})[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?/i), y, mo, d;
+  if (m) [y, mo, d] = [+m[1], +m[2], +m[3]];
+  else {
+    m = v.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?/i);
+    if (!m) return null;
+    [y, mo, d] = +m[1] > 12 ? [+m[3], +m[2], +m[1]] : [+m[3], +m[1], +m[2]]; // 14/12/2026 can only be day first
+  }
+  const h = m[7] ? (m[4] % 12) + (/p/i.test(m[7]) ? 12 : 0) : +m[4], mi = +m[5], s = +(m[6] || 0);
+  return mo >= 1 && mo <= 12 && d >= 1 && d <= new Date(Date.UTC(y, mo, 0)).getUTCDate() && h < 24 && mi < 60 && s < 60 ? { y, mo, d, h, mi, s } : null;
+}
 /** Keeps the wall-clock date and time exactly as written in the file (no timezone conversion). */
 function parseStamp(value) {
-  const v = String(value).trim();
-  let m = v.match(/^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})/);
-  if (m) return { date: `${m[1]}-${m[2]}-${m[3]}`, time: `${m[4]}:${m[5]}` };
-  m = v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})[,\s]+(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?/i);
-  if (m) {
-    let hour = Number(m[4]);
-    if (m[6]) hour = (hour % 12) + (m[6].toUpperCase() === 'PM' ? 12 : 0);
-    const pad = (n) => String(n).padStart(2, '0');
-    const [mo, d] = Number(m[1]) > 12 ? [m[2], m[1]] : [m[1], m[2]]; // 14/12/2026 can only be day first
-    return { date: `${m[3]}-${pad(mo)}-${pad(d)}`, time: `${pad(hour)}:${m[5]}` };
-  }
-  return null;
+  const t = readStamp(value), pad = (n) => String(n).padStart(2, '0');
+  return t && { date: `${t.y}-${pad(t.mo)}-${pad(t.d)}`, time: `${pad(t.h)}:${pad(t.mi)}` };
 }
-
 /** A timestamp cell -> milliseconds (seconds kept), for measuring how long a trade lasted. NaN if unreadable. */
 function stampMs(value) {
-  const v = String(value || '').trim();
-  let m = v.match(/^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2}))?/);
-  if (m) return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0));
-  m = v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?/i);
-  if (!m) return NaN;
-  let hour = Number(m[4]);
-  if (m[7]) hour = (hour % 12) + (m[7].toUpperCase() === 'PM' ? 12 : 0);
-  const [mo, d] = +m[1] > 12 ? [+m[2], +m[1]] : [+m[1], +m[2]]; // 14/12/2026 can only be day first
-  return Date.UTC(+m[3], mo - 1, d, hour, +m[5], +(m[6] || 0));
+  const t = readStamp(value);
+  return t ? Date.UTC(t.y, t.mo - 1, t.d, t.h, t.mi, t.s) : NaN;
 }
 
 // ---------- time zones for imports ----------
@@ -148,7 +133,8 @@ function convertWallTime(date, time, from, to) {
 }
 
 /** A trade moved from zone `from` to zone `to`: its day and time, and the times of its pyramid entries and partial
- *  exits ("20:56:29 · 1 @ 29529.25") by the same amount. Its id stays, so importing the file again finds it. */
+ *  exits ("20:56:29 · 1 @ 29529.25") by the same amount. Its id stays, so importing the file again finds it. The
+ *  exact moments an import keeps beside it (clock, _inMs, _outMs) move along. */
 function shiftTradeZone(t, from, to) {
   if (!from || !to || from === to) return t;
   const moved = convertWallTime(t.date, t.time, from, to);
@@ -158,5 +144,12 @@ function shiftTradeZone(t, from, to) {
     const total = ((((+h * 60 + +mi + minutes) % 1440) + 1440) % 1440);
     return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}${sec === undefined ? '' : `:${sec}`}`;
   });
-  return { ...t, date: moved.date, time: moved.time, ...(t.entries ? { entries: t.entries.map(leg) } : {}), ...(t.exits ? { exits: t.exits.map(leg) } : {}) };
+  const moment = (ms) => { const w = new Date(ms).toISOString(), c = convertWallTime(w.slice(0, 10), w.slice(11, 19), from, to); return Date.parse(`${c.date}T${c.time}Z`); };
+  const exact = {}, realMs = (ms) => ms - zoneOffsetMinutes(from, ms - zoneOffsetMinutes(from, ms) * 60000) * 60000;
+  // the time in the trade, also when the clock was moved while it was open
+  const span = t._span || [t._inMs, t._outMs];
+  if (span.every(Number.isFinite)) { exact._real = span.map(realMs); if (t.duration) exact.duration = (exact._real[1] - exact._real[0]) / 1000 || t.duration; }
+  if (t.clock) exact.clock = leg(t.clock);
+  for (const k of ['_inMs', '_outMs']) if (Number.isFinite(t[k])) exact[k] = moment(t[k]);
+  return { ...t, ...exact, date: moved.date, time: moved.time, ...(t.entries ? { entries: t.entries.map(leg) } : {}), ...(t.exits ? { exits: t.exits.map(leg) } : {}) };
 }

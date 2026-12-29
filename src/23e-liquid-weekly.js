@@ -1,4 +1,4 @@
-// ---------- Liquid Journal: the Weekly page (LiquidJournal's Weekly Journal) ----------
+// ---------- Journal: the Weekly page ----------
 // A week is Monday to Sunday. The numbers fill themselves from the trades; the reflection and notes are yours and are
 // kept in the plugin's data (settings.weekly, by the Monday's date).
 
@@ -8,7 +8,7 @@ const weekAdd = (iso, n) => { const d = new Date(`${iso}T12:00:00`); d.setDate(d
 JournalView.prototype.renderWeekly = function (root, items, groups) {
   const plugin = this.plugin, settings = plugin.settings;
   const weeklyData = settings.weekly && typeof settings.weekly === 'object' ? settings.weekly : {}; // reading never writes: settings.weekly is created by the first reflection typed
-  const hidden = !!settings.hideMoney, cash = (n) => money(Math.round(n));
+  const cash = (n) => money(Math.round(n));
   const loc = LANG === 'vi' ? 'vi-VN' : 'en-US';
   const today = isoDay(new Date()), thisMon = weekMonday(today);
   const mon = this.weekStart && /^\d{4}-\d{2}-\d{2}$/.test(this.weekStart) ? weekMonday(this.weekStart) : thisMon;
@@ -28,8 +28,11 @@ JournalView.prototype.renderWeekly = function (root, items, groups) {
   const range = (m) => { const a = new Date(`${m}T12:00:00`), b = new Date(`${weekAdd(m, 6)}T12:00:00`); return a.getMonth() === b.getMonth() ? `${fmt(m, { month: 'short', day: 'numeric' })} - ${b.getDate()}` : `${fmt(m, { month: 'short', day: 'numeric' })} - ${fmt(weekAdd(m, 6), { month: 'short', day: 'numeric' })}`; };
 
   const page = root.createDiv({ cls: 'tvj-lq-weekly' });
-  // Vision's statement hero: one centred sentence, one accent word (placeholder copy for now)
-  if (isLiquid()) { const st = page.createDiv({ cls: 'tvj-vh-statement' }); st.appendText(`${tx('Look back on the week')} `); st.createEl('em', { text: tx('honestly') }); st.appendText('.'); }
+  // the statement hero: one centred sentence, one accent word (placeholder copy for now)
+  const st = page.createDiv({ cls: 'tvj-vh-statement' });
+  st.appendText(`${tx('Look back on the week')} `);
+  st.createEl('em', { text: tx('honestly') });
+  st.appendText('.');
   // the week: number, dates, result, record, days reviewed
   const head = page.createDiv({ cls: 'tvj-lq-home-card tvj-lq-week-head' });
   const left = head.createDiv();
@@ -71,10 +74,10 @@ JournalView.prototype.renderWeekly = function (root, items, groups) {
   const entry = weeklyData[mon] || {};
   let timer = 0;
   const save = (field, value) => {
-    if (settings.weekly !== weeklyData) settings.weekly = weeklyData;
-    const e = weeklyData[mon] || (weeklyData[mon] = {});
+    const kept = isPlain(settings.weekly) ? settings.weekly : (settings.weekly = {});
+    const e = kept[mon] || (kept[mon] = {});
     e[field] = value;
-    if (!(e.reflection || '').trim() && !(e.notes || '').trim()) delete weeklyData[mon];
+    if (!(e.reflection || '').trim() && !(e.notes || '').trim()) delete kept[mon];
     window.clearTimeout(timer);
     timer = window.setTimeout(() => plugin.saveData(settings), 600);
   };
@@ -89,7 +92,7 @@ JournalView.prototype.renderWeekly = function (root, items, groups) {
     return { card: c, area };
   };
   const refl = box('Reflection', 'The review', 'reflection', 'What worked, what did not, and the one thing to change next week.');
-  // Vision: a first-person draft from the week's rules kept, mistakes and cleanest hour; edit it, then keep it as a note
+  // a first-person draft from the week's rules kept, mistakes and cleanest hour; edit it, then keep it as a note
   const acts = refl.card.createDiv({ cls: 'tvj-options' });
   acts.createEl('button', { text: tx('Write my statement') }).addEventListener('click', () => {
     const fileOf = new Map(items.map((x) => [x.trade, x.file]));

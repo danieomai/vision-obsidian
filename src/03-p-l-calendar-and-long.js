@@ -4,7 +4,7 @@ function dailyResults(trades) {
   const days = new Map();
   for (const t of trades) {
     const d = days.get(t.date) || { pnl: 0, trades: 0 };
-    days.set(t.date, { pnl: d.pnl + netPnl(t), trades: d.trades + 1 });
+    days.set(t.date, { pnl: toCent(d.pnl + netPnl(t)), trades: d.trades + 1 });
   }
   return days;
 }

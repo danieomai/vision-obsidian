@@ -6,7 +6,7 @@ async function writeScreenDiagnostics(plugin, notePath) {
   const lines = [];
   const body = document.body;
   lines.push(`# Vision diagnostics`, '', `Time: ${new Date().toISOString()}`, `Window: ${window.innerWidth}×${window.innerHeight}, pixel ratio ${window.devicePixelRatio}`);
-  lines.push(`Body classes: \`${body.className}\``, `Look: ${body.getAttribute('data-tvj-look')}, theme setting: ${plugin.settings.theme}`);
+  lines.push(`Body classes: \`${body.className}\``, `Theme setting: ${plugin.settings.theme}`);
   lines.push(`Wallpaper: preset ${plugin.settings.wallpaperPreset || '-'}, dim ${body.style.getPropertyValue('--tvj-wallpaper-dim') || '-'}`);
   const wall = body.style.getPropertyValue('--tvj-wallpaper');
   lines.push(`styles.css build: ${getComputedStyle(body).getPropertyValue('--tvj-build') || '(older than r13)'}`);

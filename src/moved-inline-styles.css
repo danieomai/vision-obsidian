@@ -1,0 +1,49 @@
+/* Looks that src/*.js used to set with element.style (a fixed value each time). scripts/build.sh writes this block into
+   plugin/styles.css; values worked out while running are still set in the code.
+   `:is(*, #_#_#_#_#_#_)` gives each rule the weight an inline style had: over every other rule (the heaviest one here has
+   five ids), under anything marked !important. */
+.tvj-off:is(*, #_#_#_#_#_#_) { display: none; }
+.tvj-scroll-now:is(*, #_#_#_#_#_#_) { scroll-behavior: auto; }
+.tvj-all-drawn:is(*, #_#_#_#_#_#_) { content-visibility: visible; }
+.tvj-no-entrance:is(*, #_#_#_#_#_#_) { animation: none; }
+.tvj-vt-label:is(*, #_#_#_#_#_#_) { view-transition-class: tvj-label; }
+.tvj-vt-keep:is(*, #_#_#_#_#_#_) { view-transition-class: tvj-keep; }
+.tvj-vt-drill:is(*, #_#_#_#_#_#_) { view-transition-name: tvj-drill; }
+/* hidden boxes the code reads a resolved colour or length from */
+.tvj-probe:is(*, #_#_#_#_#_#_) { position: fixed; left: -9999px; top: 0; visibility: hidden; pointer-events: none; }
+.tvj-probe-veil:is(*, #_#_#_#_#_#_) { width: 1px; height: 1px; background: none; background-color: color-mix(in srgb, var(--tvj-bg) calc(var(--tvj-wallpaper-dim, 55%)), transparent); }
+.tvj-probe-veil.is-soft:is(*, #_#_#_#_#_#_) { background-color: color-mix(in srgb, var(--tvj-bg) calc(var(--tvj-wallpaper-dim, 55%) * 0.6), transparent); }
+.tvj-probe-ground:is(*, #_#_#_#_#_#_) { width: 1px; height: 1px; background: none; background-color: var(--tvj-bg); }
+.tvj-probe-ink:is(*, #_#_#_#_#_#_) { color: var(--tvj-text); }
+.tvj-probe-notch:is(*, #_#_#_#_#_#_) { left: 0; width: 0; height: 0; padding-top: env(safe-area-inset-top, 0px); }
+/* the side panel's mark */
+.tvj-mark-drop:is(*, #_#_#_#_#_#_) { fill: var(--tvj-accent, var(--interactive-accent)); stroke: none; }
+.tvj-mark-sheen:is(*, #_#_#_#_#_#_) { fill: #ffffff; opacity: 0.45; stroke: none; }
+/* a card that leans after the pointer, and settles back */
+.tvj-tilt.is-leaning:is(*, #_#_#_#_#_#_) { transition: transform .12s ease-out, box-shadow .12s ease-out; }
+.tvj-tilt.is-settling:is(*, #_#_#_#_#_#_) { transition: transform .5s cubic-bezier(.2,.8,.2,1), box-shadow .5s cubic-bezier(.2,.8,.2,1); }
+/* Style, dialogs and cards */
+.tvj-input-caps:is(*, #_#_#_#_#_#_) { text-transform: uppercase; }
+.tvj-input-wide:is(*, #_#_#_#_#_#_) { width: 100%; }
+/* the notice on an account whose plan had a number put right */
+.tvj-rule-news-item:is(*, #_#_#_#_#_#_) { margin: 10px 0; }
+.tvj-rule-news-bought:is(*, #_#_#_#_#_#_) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
+.tvj-rule-news-day:is(*, #_#_#_#_#_#_):empty { display: none; }
+.tvj-rule-hint:is(*, #_#_#_#_#_#_) { padding: 0 0 10px; }
+/* the start-up film */
+.tvj-intro-stack:is(*, #_#_#_#_#_#_) { display: block; }
+.tvj-intro-bare:is(*, #_#_#_#_#_#_) { background: transparent; }
+/* the curtain between screens, fully down */
+.tvj-lab-curtain.is-down:is(*, #_#_#_#_#_#_) { clip-path: inset(0px); }
+/* the value tag on a chart, before the line has grown to it and once it has */
+.tvj-tag-early:is(*, #_#_#_#_#_#_) { opacity: 0; }
+.tvj-tag-there:is(*, #_#_#_#_#_#_) { opacity: 1; }
+/* monopo's buttons come in after the headline */
+.rf-mono-floor-r.is-late:is(*, #_#_#_#_#_#_) { --md: 340ms; }
+/* the shader background's own colours */
+.tvj-shade-row:is(*, #_#_#_#_#_#_) { display: flex; gap: 14px; align-items: flex-end; margin: 12px 0; flex-wrap: wrap; }
+.tvj-shade-pick:is(*, #_#_#_#_#_#_) { display: flex; flex-direction: column; gap: 6px; align-items: center; font-size: 11px; }
+.tvj-shade-sets:is(*, #_#_#_#_#_#_) { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 12px; }
+.tvj-shade-set:is(*, #_#_#_#_#_#_) { display: flex; align-items: center; gap: 8px; padding: 6px 10px; height: auto; }
+.tvj-shade-strip:is(*, #_#_#_#_#_#_) { width: 44px; height: 18px; border-radius: 6px; }
+.tvj-shade-name:is(*, #_#_#_#_#_#_) { font-size: 11px; }
