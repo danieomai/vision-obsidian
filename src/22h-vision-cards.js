@@ -29,7 +29,8 @@ const VC_DRESS = {
  *  its own skin (the trade card's is `skin`, the others' `skin_<card>`), and `third` is that card's older design. */
 function vcLook(settings, card = 'trade', third = 'chart') {
   const s = (settings && settings.visionCard) || {};
-  const raw = card === 'trade' ? s.skin : s[`skin_${card}`];
+  // 1.2.0 had a second, light paper design (`finish: 'studio'`): whoever used it and never chose a skin stays light
+  const raw = (card === 'trade' ? s.skin : s[`skin_${card}`]) || (s.finish === 'studio' ? 'light' : undefined);
   const skins = ['glass', 'light', third].filter(Boolean);
   return { skin: skins.includes(raw) ? raw : 'glass', size: VC_SIZES[s.size] ? s.size : 'tall', chart: s.chart !== false, name: !!s.name };
 }
@@ -42,11 +43,10 @@ function vcShown(settings) {
   for (const k of Object.keys(VC_SHOW)) out[k] = typeof s[k] === 'boolean' ? s[k] : VC_SHOW[k];
   return out;
 }
-/** The finish, and whether money is left off, for the dialog and the quick copy alike: with "$" off, a trade that has
- *  an R shows that instead. */
+/** Whether money is left off, for the dialog and the quick copy alike: with "$" off, a trade that has an R shows that
+ *  instead. */
 function vcCardChoices(settings, t) {
-  const finish = (settings.visionCard || {}).finish;
-  return { finish: finish === 'monopo' || finish === 'studio' ? finish : 'native', hideMoney: !!settings.hideMoney || (!!t && !vcShown(settings).usd && rMultiple(t) !== null) };
+  return { hideMoney: !!settings.hideMoney || (!!t && !vcShown(settings).usd && rMultiple(t) !== null) };
 }
 /** The stop and target lines a trade card can draw: [{ price, label }], only the ones that are on and known. */
 function vcLevels(t, show) {
@@ -881,29 +881,11 @@ function drawVisionTradeCard(canvas, t, o) {
   const pnl = netPnl(t);
   const rVal = rMultiple(t);
   const r = vcSignedR(rVal);
-  // the count-up, in every finish; the type is fitted on the final figure (heroFit)
+  // the count-up; the type is fitted on the final figure (heroFit)
   const progress = o.progress === undefined ? 1 : o.progress;
   const counted = easeOut(progress);
   const heroFit = o.hideMoney ? r : vcSignedMoney(pnl);
   const hero = progress >= 1 ? heroFit : o.hideMoney ? (r ? vcSignedR(rVal * counted) : r) : vcSignedMoney(vcCount(pnl, counted));
-  if ((o.finish === 'monopo' || o.finish === 'studio') && typeof drawEditorialCard === 'function') {
-    const sub = [String(t.symbol || '').toUpperCase(), String(t.direction || '').toUpperCase(), Array.isArray(t.setups) && t.setups[0] ? t.setups[0] : ''].filter(Boolean).join('  ·  ');
-    const out = vcOutcome(pnl), show = vcShown(o.settings);
-    drawEditorialCard(canvas, {
-      kicker: `VISION · ${tx('Trade')}`,
-      right: [show.date && t.date, show.time && t.time].filter(Boolean).join(' · '),
-      badge: [t.direction && tx(String(t.direction).toUpperCase() === 'SHORT' ? 'Short' : 'Long'), tx(VC_WORD[out])].filter(Boolean).join(' · '),
-      hero: hero || '—', heroFit: heroFit || '—', sub, isWin: out !== 'loss',
-      // the same choices as the theme's card: prices, size, R and hold as ticked, the line with its entry and exit
-      facts: vcTradeFacts(t, show),
-      middle: !o.showChart || t.pnlOnly ? null : (ctx, b, k) => {
-        const line = { levels: vcLevels(t, show), marks: show.marks }, tone = k.pal[VC_TONE[out]];
-        if (o.chart && o.chart.points && o.chart.points.length >= 2 && vcPriceLine(ctx, b, o.chart, t, k.pal, tone, progress, k.micro, line)) return;
-        vcDirectPriceLine(ctx, b, t, k.pal, tone, progress, k.micro, line);
-      },
-    }, o);
-    return;
-  }
   const pal = vcPalette(o.skin, o.settings, o);
   const outcome = vcOutcome(pnl);
   const tone = pal[VC_TONE[outcome]];
@@ -958,25 +940,6 @@ function vcPeriodExtra(trades, useR) {
 
 /** The Share day / week / month card. `d`: periodFacts + { label, title, rules, message }; `o` as for the trade card. */
 function drawVisionPeriodCard(canvas, d, o) {
-  if ((o.finish === 'monopo' || o.finish === 'studio') && typeof drawEditorialCard === 'function') {
-    const useR = !!d.useR;
-    const fmt = (v) => (v === null || !Number.isFinite(v) ? '—' : useR ? vcSignedR(v) : vcSignedMoney(v));
-    const progress = o.progress === undefined ? 1 : o.progress, prog = easeOut(progress);
-    const heroFit = d.count ? fmt(d.total) : fmt(0);
-    const hero = progress >= 1 || !d.count || !Number.isFinite(d.total) ? heroFit : useR ? vcSignedR(d.total * prog) : vcSignedMoney(vcCount(d.total, prog));
-    drawEditorialCard(canvas, {
-      kicker: `VISION · ${tx(d.label || 'Day')}`,
-      right: d.title || '',
-      badge: !d.count ? tx('No trades') : d.total === null ? tx('No R yet') : `${tx(d.label || 'Day')} · ${tx(d.total > 0 ? 'win' : d.total < 0 ? 'loss' : 'break-even')}`,
-      hero, heroFit,
-      sub: d.message || `${d.count} ${tx(d.count === 1 ? 'trade' : 'trades')}`,
-      isWin: d.count > 0 && d.total > 0,
-      equity: d.equity || [],
-      middle: d.total !== null && d.chart && d.chart.kind === 'bars' ? (ctx, b, k) => vcBars(ctx, b, d.chart.values, k.pal, progress, k.micro, d.chart.labels, useR) : null,
-      facts: vcPeriodFacts(d, useR),
-    }, o);
-    return;
-  }
   const pal = vcPalette(o.skin, o.settings, o);
   const useR = !!d.useR;
   const known = d.total !== null && Number.isFinite(d.total);
@@ -1028,10 +991,6 @@ function vcQuoteFrame(ctx, W, H, pal, skin, date, opts = {}) {
 
 /** The daily line as a Vision share image: the quote is the only headline, with its source and the shared card frame. */
 function drawVisionQuoteCard(canvas, data, o) {
-  if ((o.finish === 'monopo' || o.finish === 'studio') && typeof drawEditorialCard === 'function') {
-    drawEditorialCard(canvas, { kicker: `VISION · ${tx('Note')}`, right: data.date || '', badge: tx('Reflection'), hero: `“${data.line || ''}”`, sub: data.by || '', isQuote: true, isWin: true, facts: [] }, o);
-    return;
-  }
   const W = o.w, H = o.h, ctx = canvas.getContext('2d');
   const pal = vcPalette(o.skin, o.settings, o);
   if (vcThemeCard(canvas, o, { pal, right: data.date, quote: data.line || '', by: data.by || '' })) return;
@@ -1324,8 +1283,7 @@ function vcDialog(modal, contentEl, spec) {
 
   let wallPic = null; // with glass on and no card picture, the app's own wallpaper is what gets blurred
   const glassOn = () => !!(settings.visionCard || {}).glass;
-  const finishNow = () => vcCardChoices(settings).finish;
-  const opts = () => ({ ...look, ...(moving ? { skin: 'glass' } : {}), finish: finishNow(), w, h, settings, picture: bgPicture || (glassOn() ? wallPic : null), dim, crop, glass: glassOn() });
+  const opts = () => ({ ...look, ...(moving ? { skin: 'glass' } : {}), w, h, settings, picture: bgPicture || (glassOn() ? wallPic : null), dim, crop, glass: glassOn() });
   const motion = { start: -Infinity, raf: 0 };
   const seconds = () => (performance.now() - motion.start) / 1000;
   const draw = () => { if (canvas.isConnected || !contentEl.isConnected) spec.draw(canvas, moving ? { ...opts(), progress: chartProgress(seconds()) } : opts()); };
@@ -1363,7 +1321,6 @@ function vcDialog(modal, contentEl, spec) {
 
   const controls = side.createDiv({ cls: 'tvj-vc-controls' });
   vcCardRow(modal, controls, spec.card, spec.third);
-  vcSeg(controls, vbSay('Finish', 'Phong cách'), [['native', vbSay('Theme', 'Giao diện')], ['monopo', 'monopo Flow'], ['studio', 'Studio Print']], finishNow(), (v) => vcKeep(modal, { finish: v }));
   vcSeg(controls, 'Size', Object.entries(VC_SIZES).map(([k, [, , name]]) => [k, name]), look.size, (v) => vcKeep(modal, { size: v }));
   vcGlassRow(controls, settings, (on) => vcKeep(modal, { glass: on }));
   if (!hasBg && plugin && plugin.wallpaperUrl && !plugin.wallVideoUrl && typeof Image === 'function') {
@@ -1867,22 +1824,6 @@ function vcCalendar(ctx, box, data, pal, useR, u, micro, today) {
 /** Vision's month card: the month's total, its calendar, and the facts. `d`: monthCardData + { rules, name, scope,
  *  useR, today }. */
 function drawVisionMonthCard(canvas, d, o) {
-  if ((o.finish === 'monopo' || o.finish === 'studio') && typeof drawEditorialCard === 'function') {
-    const useR = !!d.useR, t = d.totals, total = useR ? t.r : t.pnl;
-    const known = total !== null && Number.isFinite(total);
-    const out = !t.trades || !known ? 'even' : useR ? (total > 0 ? 'win' : total < 0 ? 'loss' : 'even') : vcOutcome(total);
-    drawEditorialCard(canvas, {
-      kicker: `VISION · ${String(d.name || '').toUpperCase()}`,
-      right: [d.scope, String(d.year || '')].filter(Boolean).join(' · '),
-      badge: !t.trades ? tx('No trades') : !known ? tx('No R yet') : tx(out === 'win' ? 'Green month' : out === 'loss' ? 'Red month' : 'Flat month'),
-      hero: t.trades && known ? (useR ? vcSignedR(total) : vcSignedMoney(total)) : '—',
-      sub: `${t.trades} ${tx(t.trades === 1 ? 'trade' : 'trades')}`,
-      isWin: out !== 'loss',
-      facts: o.w === o.h ? [] : vcMonthFacts(d, d.rules, useR), // as the theme's card: a square one keeps the room for the days
-      middle: (ctx, b, k) => vcCalendar(ctx, b, d, k.pal, useR, k.u, k.micro, d.today || isoDay(new Date())),
-    }, o);
-    return;
-  }
   const pal = vcPalette(o.skin, o.settings, o);
   const useR = !!d.useR;
   const t = d.totals;
@@ -1993,20 +1934,6 @@ function vcProfileAbout(ctx, box, d, pal, u, micro) {
 /** Vision's profile card: your picture and @name, the period's P&L big (R when money is hidden), your line and
  *  socials, then your numbers. `d`: { name, tag, avatar, period, st, totalR, rules, paid, funded, on, bio, socials, useR }. */
 function drawVisionProfileCard(canvas, d, o) {
-  if ((o.finish === 'monopo' || o.finish === 'studio') && typeof drawEditorialCard === 'function') {
-    const useR = !!d.useR, st = d.st, total = useR ? d.totalR : st.net;
-    drawEditorialCard(canvas, {
-      kicker: `VISION · ${tx('Profile')}`,
-      right: tx(PERIODS[d.period] || 'All time'),
-      badge: `@${d.name || tx('Trader')}`,
-      hero: st.trades ? (useR ? vcSignedR(total) : vcSignedMoney(total)) : '—',
-      sub: d.bio || d.tag || '',
-      isWin: (total || 0) >= 0,
-      equity: d.equity || [],
-      facts: [['Trades', Number(st.trades || 0).toLocaleString('en-US')], ['Win rate', st.trades ? `${Math.round(st.winRate)}%` : '—'], ['PF', st.profitFactor !== null && Number.isFinite(st.profitFactor) ? st.profitFactor.toFixed(2) : '—']],
-    }, o);
-    return;
-  }
   const pal = vcPalette(o.skin, o.settings, o);
   const useR = !!d.useR;
   const st = d.st;
@@ -2071,20 +1998,6 @@ function vcReviewFacts(d) {
 /** The review card: the hero is rules kept ("5 / 6" with one accent word), then the day's own words, an equity line,
  *  and the facts. `d`: periodFacts + vcReviewFacts' fields + { title, label, words }. */
 function drawVisionReviewCard(canvas, d, o) {
-  if ((o.finish === 'monopo' || o.finish === 'studio') && typeof drawEditorialCard === 'function') {
-    const r = d.rules || { kept: 0, total: 0, pct: null };
-    drawEditorialCard(canvas, {
-      kicker: `VISION · ${tx(d.label || 'Review')}`,
-      right: d.title || '',
-      badge: tx(r.total && r.pct >= 100 ? 'Clean review' : 'Review'),
-      hero: r.total ? `${r.kept} / ${r.total}` : (d.count ? `${Math.round(d.winRate)}%` : '—'),
-      sub: d.words || tx(r.total ? 'Rules kept' : 'Win rate'),
-      isWin: r.total ? r.pct >= 50 : (d.total || 0) >= 0,
-      equity: d.equity || [],
-      facts: [['Trades', String(d.count || 0)], ['Win rate', d.count ? `${Math.round(d.winRate)}%` : '—'], ['Net', d.useR ? (vcSignedR(d.total) || '—') : vcSignedMoney(d.total || 0)]],
-    }, o);
-    return;
-  }
   const pal = vcPalette(o.skin, o.settings, o);
   const r = d.rules || { kept: 0, total: 0, pct: null };
   // no rule was ticked on these trades: the hero falls back to the win rate, so the card still says something

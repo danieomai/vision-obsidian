@@ -25,7 +25,7 @@ const BRAND_LOOKS = {
 };
 /** The theme whose mark a card wears: the design it is drawn in, else the theme in use. */
 function brandThemeOf(o) {
-  const id = o && o.finish === 'monopo' ? 'liquidMonopo' : activeVibe(o);
+  const id = activeVibe(o);
   return BRAND_LOOKS[id] ? id : 'liquidMidnight';
 }
 /** Cursor's ember, in the strength that reads beside this ink. */

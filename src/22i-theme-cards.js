@@ -1,6 +1,6 @@
 // ---------- theme cards: a theme's own design for the Vision cards ----------
-// The kit (22h) gathers what a card says; a theme listed here lays that same content out in its own way (the Theme
-// finish only). `c` is what vcHeroCard is given (or the quote card's { quote, by }), plus the figures behind the
+// The kit (22h) gathers what a card says; a theme listed here lays that same content out in its own way (one design per
+// theme, Night and Day). `c` is what vcHeroCard is given (or the quote card's { quote, by }), plus the figures behind the
 // drawing in its middle: `line` (a trade's price line), `bars`, `curve`, `calendar`, `about` (profile words) and `file` (the card's name in
 // parts).
 
@@ -8,7 +8,7 @@ const VC_THEME_CARDS = { liquidMonopo: vcMonopoCard, liquidApplePro: vcUltraCard
 
 /** The one place the kit asks: true when the card's theme has its own design and drew it. */
 function vcThemeCard(canvas, o, c) {
-  const paint = o.finish !== 'monopo' && o.finish !== 'studio' && VC_THEME_CARDS[activeVibe(o)];
+  const paint = VC_THEME_CARDS[activeVibe(o)];
   if (!paint) return false;
   paint(canvas, o, c);
   return true;

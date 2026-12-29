@@ -103,16 +103,6 @@ class LiquidStyleModal extends StyleModal {
     const box = host.createDiv({ cls: `tvj-ap-pvbox is-${page}${tk.tint ? ' is-tinted' : ''}`, attr: { style: styleStr, 'data-theme-id': this.plugin.settings.theme || 'auto' } });
 
     if (page === 'share') {
-      const fin = (this.plugin.settings.visionCard || {}).finish || 'native';
-      const finBar = box.createDiv({ cls: 'tvj-ap-pvseg is-fin' });
-      for (const [id, lbl] of [['native', vbSay('Theme', 'Gốc')], ['monopo', 'monopo'], ['studio', vbSay('Print', 'In')]]) {
-        const fb = finBar.createEl('button', { cls: `tvj-ap-pvseg-btn${fin === id ? ' is-on' : ''}`, text: lbl });
-        fb.addEventListener('click', () => {
-          this.plugin.settings.visionCard = { ...(this.plugin.settings.visionCard || {}), finish: id };
-          this.plugin.saveData(this.plugin.settings);
-          this.keepScroll(() => this.render());
-        });
-      }
       const c = box.createEl('canvas', { cls: 'tvj-ap-pvcanvas', attr: { width: 540, height: 540 } });
       const sample = {
         label: 'DAY', title: '2026-12-19', count: 5, winRate: 80, total: 1482.5,
@@ -122,7 +112,7 @@ class LiquidStyleModal extends StyleModal {
       if (typeof drawVisionPeriodCard === 'function') {
         try {
           drawVisionPeriodCard(c, sample, {
-            w: 540, h: 540, skin: 'auto', card: 'full', finish: fin, settings: this.plugin.settings,
+            w: 540, h: 540, skin: 'auto', card: 'full', settings: this.plugin.settings,
           });
         } catch { /* fallback quietly if canvas blocked */ }
       }

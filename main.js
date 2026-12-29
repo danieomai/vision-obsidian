@@ -6833,7 +6833,7 @@ const BRAND_LOOKS = {
 };
 /** The theme whose mark a card wears: the design it is drawn in, else the theme in use. */
 function brandThemeOf(o) {
-  const id = o && o.finish === 'monopo' ? 'liquidMonopo' : activeVibe(o);
+  const id = activeVibe(o);
   return BRAND_LOOKS[id] ? id : 'liquidMidnight';
 }
 /** Cursor's ember, in the strength that reads beside this ink. */
@@ -15256,16 +15256,6 @@ class LiquidStyleModal extends StyleModal {
     const box = host.createDiv({ cls: `tvj-ap-pvbox is-${page}${tk.tint ? ' is-tinted' : ''}`, attr: { style: styleStr, 'data-theme-id': this.plugin.settings.theme || 'auto' } });
 
     if (page === 'share') {
-      const fin = (this.plugin.settings.visionCard || {}).finish || 'native';
-      const finBar = box.createDiv({ cls: 'tvj-ap-pvseg is-fin' });
-      for (const [id, lbl] of [['native', vbSay('Theme', 'Gốc')], ['monopo', 'monopo'], ['studio', vbSay('Print', 'In')]]) {
-        const fb = finBar.createEl('button', { cls: `tvj-ap-pvseg-btn${fin === id ? ' is-on' : ''}`, text: lbl });
-        fb.addEventListener('click', () => {
-          this.plugin.settings.visionCard = { ...(this.plugin.settings.visionCard || {}), finish: id };
-          this.plugin.saveData(this.plugin.settings);
-          this.keepScroll(() => this.render());
-        });
-      }
       const c = box.createEl('canvas', { cls: 'tvj-ap-pvcanvas', attr: { width: 540, height: 540 } });
       const sample = {
         label: 'DAY', title: '2026-12-19', count: 5, winRate: 80, total: 1482.5,
@@ -15275,7 +15265,7 @@ class LiquidStyleModal extends StyleModal {
       if (typeof drawVisionPeriodCard === 'function') {
         try {
           drawVisionPeriodCard(c, sample, {
-            w: 540, h: 540, skin: 'auto', card: 'full', finish: fin, settings: this.plugin.settings,
+            w: 540, h: 540, skin: 'auto', card: 'full', settings: this.plugin.settings,
           });
         } catch { /* fallback quietly if canvas blocked */ }
       }
@@ -19668,7 +19658,8 @@ const VC_DRESS = {
  *  its own skin (the trade card's is `skin`, the others' `skin_<card>`), and `third` is that card's older design. */
 function vcLook(settings, card = 'trade', third = 'chart') {
   const s = (settings && settings.visionCard) || {};
-  const raw = card === 'trade' ? s.skin : s[`skin_${card}`];
+  // 1.2.0 had a second, light paper design (`finish: 'studio'`): whoever used it and never chose a skin stays light
+  const raw = (card === 'trade' ? s.skin : s[`skin_${card}`]) || (s.finish === 'studio' ? 'light' : undefined);
   const skins = ['glass', 'light', third].filter(Boolean);
   return { skin: skins.includes(raw) ? raw : 'glass', size: VC_SIZES[s.size] ? s.size : 'tall', chart: s.chart !== false, name: !!s.name };
 }
@@ -19681,11 +19672,10 @@ function vcShown(settings) {
   for (const k of Object.keys(VC_SHOW)) out[k] = typeof s[k] === 'boolean' ? s[k] : VC_SHOW[k];
   return out;
 }
-/** The finish, and whether money is left off, for the dialog and the quick copy alike: with "$" off, a trade that has
- *  an R shows that instead. */
+/** Whether money is left off, for the dialog and the quick copy alike: with "$" off, a trade that has an R shows that
+ *  instead. */
 function vcCardChoices(settings, t) {
-  const finish = (settings.visionCard || {}).finish;
-  return { finish: finish === 'monopo' || finish === 'studio' ? finish : 'native', hideMoney: !!settings.hideMoney || (!!t && !vcShown(settings).usd && rMultiple(t) !== null) };
+  return { hideMoney: !!settings.hideMoney || (!!t && !vcShown(settings).usd && rMultiple(t) !== null) };
 }
 /** The stop and target lines a trade card can draw: [{ price, label }], only the ones that are on and known. */
 function vcLevels(t, show) {
@@ -20520,29 +20510,11 @@ function drawVisionTradeCard(canvas, t, o) {
   const pnl = netPnl(t);
   const rVal = rMultiple(t);
   const r = vcSignedR(rVal);
-  // the count-up, in every finish; the type is fitted on the final figure (heroFit)
+  // the count-up; the type is fitted on the final figure (heroFit)
   const progress = o.progress === undefined ? 1 : o.progress;
   const counted = easeOut(progress);
   const heroFit = o.hideMoney ? r : vcSignedMoney(pnl);
   const hero = progress >= 1 ? heroFit : o.hideMoney ? (r ? vcSignedR(rVal * counted) : r) : vcSignedMoney(vcCount(pnl, counted));
-  if ((o.finish === 'monopo' || o.finish === 'studio') && typeof drawEditorialCard === 'function') {
-    const sub = [String(t.symbol || '').toUpperCase(), String(t.direction || '').toUpperCase(), Array.isArray(t.setups) && t.setups[0] ? t.setups[0] : ''].filter(Boolean).join('  ·  ');
-    const out = vcOutcome(pnl), show = vcShown(o.settings);
-    drawEditorialCard(canvas, {
-      kicker: `VISION · ${tx('Trade')}`,
-      right: [show.date && t.date, show.time && t.time].filter(Boolean).join(' · '),
-      badge: [t.direction && tx(String(t.direction).toUpperCase() === 'SHORT' ? 'Short' : 'Long'), tx(VC_WORD[out])].filter(Boolean).join(' · '),
-      hero: hero || '—', heroFit: heroFit || '—', sub, isWin: out !== 'loss',
-      // the same choices as the theme's card: prices, size, R and hold as ticked, the line with its entry and exit
-      facts: vcTradeFacts(t, show),
-      middle: !o.showChart || t.pnlOnly ? null : (ctx, b, k) => {
-        const line = { levels: vcLevels(t, show), marks: show.marks }, tone = k.pal[VC_TONE[out]];
-        if (o.chart && o.chart.points && o.chart.points.length >= 2 && vcPriceLine(ctx, b, o.chart, t, k.pal, tone, progress, k.micro, line)) return;
-        vcDirectPriceLine(ctx, b, t, k.pal, tone, progress, k.micro, line);
-      },
-    }, o);
-    return;
-  }
   const pal = vcPalette(o.skin, o.settings, o);
   const outcome = vcOutcome(pnl);
   const tone = pal[VC_TONE[outcome]];
@@ -20597,25 +20569,6 @@ function vcPeriodExtra(trades, useR) {
 
 /** The Share day / week / month card. `d`: periodFacts + { label, title, rules, message }; `o` as for the trade card. */
 function drawVisionPeriodCard(canvas, d, o) {
-  if ((o.finish === 'monopo' || o.finish === 'studio') && typeof drawEditorialCard === 'function') {
-    const useR = !!d.useR;
-    const fmt = (v) => (v === null || !Number.isFinite(v) ? '—' : useR ? vcSignedR(v) : vcSignedMoney(v));
-    const progress = o.progress === undefined ? 1 : o.progress, prog = easeOut(progress);
-    const heroFit = d.count ? fmt(d.total) : fmt(0);
-    const hero = progress >= 1 || !d.count || !Number.isFinite(d.total) ? heroFit : useR ? vcSignedR(d.total * prog) : vcSignedMoney(vcCount(d.total, prog));
-    drawEditorialCard(canvas, {
-      kicker: `VISION · ${tx(d.label || 'Day')}`,
-      right: d.title || '',
-      badge: !d.count ? tx('No trades') : d.total === null ? tx('No R yet') : `${tx(d.label || 'Day')} · ${tx(d.total > 0 ? 'win' : d.total < 0 ? 'loss' : 'break-even')}`,
-      hero, heroFit,
-      sub: d.message || `${d.count} ${tx(d.count === 1 ? 'trade' : 'trades')}`,
-      isWin: d.count > 0 && d.total > 0,
-      equity: d.equity || [],
-      middle: d.total !== null && d.chart && d.chart.kind === 'bars' ? (ctx, b, k) => vcBars(ctx, b, d.chart.values, k.pal, progress, k.micro, d.chart.labels, useR) : null,
-      facts: vcPeriodFacts(d, useR),
-    }, o);
-    return;
-  }
   const pal = vcPalette(o.skin, o.settings, o);
   const useR = !!d.useR;
   const known = d.total !== null && Number.isFinite(d.total);
@@ -20667,10 +20620,6 @@ function vcQuoteFrame(ctx, W, H, pal, skin, date, opts = {}) {
 
 /** The daily line as a Vision share image: the quote is the only headline, with its source and the shared card frame. */
 function drawVisionQuoteCard(canvas, data, o) {
-  if ((o.finish === 'monopo' || o.finish === 'studio') && typeof drawEditorialCard === 'function') {
-    drawEditorialCard(canvas, { kicker: `VISION · ${tx('Note')}`, right: data.date || '', badge: tx('Reflection'), hero: `“${data.line || ''}”`, sub: data.by || '', isQuote: true, isWin: true, facts: [] }, o);
-    return;
-  }
   const W = o.w, H = o.h, ctx = canvas.getContext('2d');
   const pal = vcPalette(o.skin, o.settings, o);
   if (vcThemeCard(canvas, o, { pal, right: data.date, quote: data.line || '', by: data.by || '' })) return;
@@ -20963,8 +20912,7 @@ function vcDialog(modal, contentEl, spec) {
 
   let wallPic = null; // with glass on and no card picture, the app's own wallpaper is what gets blurred
   const glassOn = () => !!(settings.visionCard || {}).glass;
-  const finishNow = () => vcCardChoices(settings).finish;
-  const opts = () => ({ ...look, ...(moving ? { skin: 'glass' } : {}), finish: finishNow(), w, h, settings, picture: bgPicture || (glassOn() ? wallPic : null), dim, crop, glass: glassOn() });
+  const opts = () => ({ ...look, ...(moving ? { skin: 'glass' } : {}), w, h, settings, picture: bgPicture || (glassOn() ? wallPic : null), dim, crop, glass: glassOn() });
   const motion = { start: -Infinity, raf: 0 };
   const seconds = () => (performance.now() - motion.start) / 1000;
   const draw = () => { if (canvas.isConnected || !contentEl.isConnected) spec.draw(canvas, moving ? { ...opts(), progress: chartProgress(seconds()) } : opts()); };
@@ -21002,7 +20950,6 @@ function vcDialog(modal, contentEl, spec) {
 
   const controls = side.createDiv({ cls: 'tvj-vc-controls' });
   vcCardRow(modal, controls, spec.card, spec.third);
-  vcSeg(controls, vbSay('Finish', 'Phong cách'), [['native', vbSay('Theme', 'Giao diện')], ['monopo', 'monopo Flow'], ['studio', 'Studio Print']], finishNow(), (v) => vcKeep(modal, { finish: v }));
   vcSeg(controls, 'Size', Object.entries(VC_SIZES).map(([k, [, , name]]) => [k, name]), look.size, (v) => vcKeep(modal, { size: v }));
   vcGlassRow(controls, settings, (on) => vcKeep(modal, { glass: on }));
   if (!hasBg && plugin && plugin.wallpaperUrl && !plugin.wallVideoUrl && typeof Image === 'function') {
@@ -21506,22 +21453,6 @@ function vcCalendar(ctx, box, data, pal, useR, u, micro, today) {
 /** Vision's month card: the month's total, its calendar, and the facts. `d`: monthCardData + { rules, name, scope,
  *  useR, today }. */
 function drawVisionMonthCard(canvas, d, o) {
-  if ((o.finish === 'monopo' || o.finish === 'studio') && typeof drawEditorialCard === 'function') {
-    const useR = !!d.useR, t = d.totals, total = useR ? t.r : t.pnl;
-    const known = total !== null && Number.isFinite(total);
-    const out = !t.trades || !known ? 'even' : useR ? (total > 0 ? 'win' : total < 0 ? 'loss' : 'even') : vcOutcome(total);
-    drawEditorialCard(canvas, {
-      kicker: `VISION · ${String(d.name || '').toUpperCase()}`,
-      right: [d.scope, String(d.year || '')].filter(Boolean).join(' · '),
-      badge: !t.trades ? tx('No trades') : !known ? tx('No R yet') : tx(out === 'win' ? 'Green month' : out === 'loss' ? 'Red month' : 'Flat month'),
-      hero: t.trades && known ? (useR ? vcSignedR(total) : vcSignedMoney(total)) : '—',
-      sub: `${t.trades} ${tx(t.trades === 1 ? 'trade' : 'trades')}`,
-      isWin: out !== 'loss',
-      facts: o.w === o.h ? [] : vcMonthFacts(d, d.rules, useR), // as the theme's card: a square one keeps the room for the days
-      middle: (ctx, b, k) => vcCalendar(ctx, b, d, k.pal, useR, k.u, k.micro, d.today || isoDay(new Date())),
-    }, o);
-    return;
-  }
   const pal = vcPalette(o.skin, o.settings, o);
   const useR = !!d.useR;
   const t = d.totals;
@@ -21632,20 +21563,6 @@ function vcProfileAbout(ctx, box, d, pal, u, micro) {
 /** Vision's profile card: your picture and @name, the period's P&L big (R when money is hidden), your line and
  *  socials, then your numbers. `d`: { name, tag, avatar, period, st, totalR, rules, paid, funded, on, bio, socials, useR }. */
 function drawVisionProfileCard(canvas, d, o) {
-  if ((o.finish === 'monopo' || o.finish === 'studio') && typeof drawEditorialCard === 'function') {
-    const useR = !!d.useR, st = d.st, total = useR ? d.totalR : st.net;
-    drawEditorialCard(canvas, {
-      kicker: `VISION · ${tx('Profile')}`,
-      right: tx(PERIODS[d.period] || 'All time'),
-      badge: `@${d.name || tx('Trader')}`,
-      hero: st.trades ? (useR ? vcSignedR(total) : vcSignedMoney(total)) : '—',
-      sub: d.bio || d.tag || '',
-      isWin: (total || 0) >= 0,
-      equity: d.equity || [],
-      facts: [['Trades', Number(st.trades || 0).toLocaleString('en-US')], ['Win rate', st.trades ? `${Math.round(st.winRate)}%` : '—'], ['PF', st.profitFactor !== null && Number.isFinite(st.profitFactor) ? st.profitFactor.toFixed(2) : '—']],
-    }, o);
-    return;
-  }
   const pal = vcPalette(o.skin, o.settings, o);
   const useR = !!d.useR;
   const st = d.st;
@@ -21710,20 +21627,6 @@ function vcReviewFacts(d) {
 /** The review card: the hero is rules kept ("5 / 6" with one accent word), then the day's own words, an equity line,
  *  and the facts. `d`: periodFacts + vcReviewFacts' fields + { title, label, words }. */
 function drawVisionReviewCard(canvas, d, o) {
-  if ((o.finish === 'monopo' || o.finish === 'studio') && typeof drawEditorialCard === 'function') {
-    const r = d.rules || { kept: 0, total: 0, pct: null };
-    drawEditorialCard(canvas, {
-      kicker: `VISION · ${tx(d.label || 'Review')}`,
-      right: d.title || '',
-      badge: tx(r.total && r.pct >= 100 ? 'Clean review' : 'Review'),
-      hero: r.total ? `${r.kept} / ${r.total}` : (d.count ? `${Math.round(d.winRate)}%` : '—'),
-      sub: d.words || tx(r.total ? 'Rules kept' : 'Win rate'),
-      isWin: r.total ? r.pct >= 50 : (d.total || 0) >= 0,
-      equity: d.equity || [],
-      facts: [['Trades', String(d.count || 0)], ['Win rate', d.count ? `${Math.round(d.winRate)}%` : '—'], ['Net', d.useR ? (vcSignedR(d.total) || '—') : vcSignedMoney(d.total || 0)]],
-    }, o);
-    return;
-  }
   const pal = vcPalette(o.skin, o.settings, o);
   const r = d.rules || { kept: 0, total: 0, pct: null };
   // no rule was ticked on these trades: the hero falls back to the win rate, so the card still says something
@@ -21786,8 +21689,8 @@ ReviewCardModal.prototype.renderVisionReview = async function renderVisionReview
   });
 };
 // ---------- theme cards: a theme's own design for the Vision cards ----------
-// The kit (22h) gathers what a card says; a theme listed here lays that same content out in its own way (the Theme
-// finish only). `c` is what vcHeroCard is given (or the quote card's { quote, by }), plus the figures behind the
+// The kit (22h) gathers what a card says; a theme listed here lays that same content out in its own way (one design per
+// theme, Night and Day). `c` is what vcHeroCard is given (or the quote card's { quote, by }), plus the figures behind the
 // drawing in its middle: `line` (a trade's price line), `bars`, `curve`, `calendar`, `about` (profile words) and `file` (the card's name in
 // parts).
 
@@ -21795,7 +21698,7 @@ const VC_THEME_CARDS = { liquidMonopo: vcMonopoCard, liquidApplePro: vcUltraCard
 
 /** The one place the kit asks: true when the card's theme has its own design and drew it. */
 function vcThemeCard(canvas, o, c) {
-  const paint = o.finish !== 'monopo' && o.finish !== 'studio' && VC_THEME_CARDS[activeVibe(o)];
+  const paint = VC_THEME_CARDS[activeVibe(o)];
   if (!paint) return false;
   paint(canvas, o, c);
   return true;
@@ -24487,363 +24390,6 @@ function renderAppleProAccounts(view, root, vm) {
     card.addEventListener('click', () => vm.onOpenAccount(r.a));
   }
   if (!vm.rows.length) grid.createDiv({ cls: 'vb-ap-tile-sub', text: tx('No accounts here') });
-  return true;
-}
-// ---------- Scroll-Stopping Exportable Cards + Monopo Flow (NO Orb) & Studio Print Finishes ----------
-// Implements the verified monopo.vn diagonal iridescent ribbon recipe (35°–45° light-on-#010101 void,
-// amber #D4A55D + olive-emerald #5E7A63 + oxblood #5C2820 + slate #262A28, 3–5% film grain, zero orb,
-// binary 0px/9999px geometry) plus bespoke 6-theme Single Trade Share Cards across every export dialog.
-
-let _vcGrainTile = null;
-function vcGrainTile() {
-  if (_vcGrainTile) return _vcGrainTile;
-  if (typeof document === 'undefined' || !document.createElement) return null;
-  const c = document.createElement('canvas');
-  c.width = 220; c.height = 220;
-  const g = c.getContext('2d');
-  const img = g.createImageData(220, 220);
-  const d = img.data;
-  let seed = 13379;
-  for (let i = 0; i < d.length; i += 4) {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    const v = (seed >>> 24) & 255;
-    d[i] = d[i + 1] = d[i + 2] = v;
-    d[i + 3] = 255;
-  }
-  g.putImageData(img, 0, 0);
-  _vcGrainTile = c;
-  return c;
-}
-
-function vcHexRgb(hex, fallback) {
-  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
-  const h = m ? m[1] : fallback;
-  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
-}
-
-/** Verified monopo.vn flowing iridescent ribbon backdrop (NO orb!) + fine 35mm film grain. */
-function drawMonopoFlowBg(ctx, W, H, opts = {}) {
-  const s = opts.settings || {};
-  const isWin = opts.isWin !== false;
-  const hexOk = (v) => /^#[0-9a-f]{6}$/i.test(String(v || ''));
-  ctx.fillStyle = '#010101';
-  ctx.fillRect(0, 0, W, H);
-
-  // Diagonal 35°–45° wide feathered silk ribbons (keep 50%+ deep #010101 void for crisp legibility)
-  const amber = vcHexRgb(hexOk(s.accent) && opts.useAccent ? s.accent : '#d4a55d', 'd4a55d');
-  const emerald = vcHexRgb(hexOk(s.winColour) ? s.winColour : '#7ca686', '7ca686');
-  const oxblood = vcHexRgb(hexOk(s.lossColour) ? s.lossColour : '#8c3329', '8c3329');
-  const slate = [40, 46, 44];
-
-  const blob = (cx, cy, rx, ry, rotDeg, rgb, alpha) => {
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate((rotDeg * Math.PI) / 180);
-    ctx.scale(1, ry / rx);
-    const gr = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
-    gr.addColorStop(0, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${alpha})`);
-    gr.addColorStop(0.45, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${(alpha * 0.42).toFixed(3)})`);
-    gr.addColorStop(1, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0)`);
-    ctx.fillStyle = gr;
-    ctx.beginPath();
-    ctx.arc(0, 0, rx, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  };
-
-  // Sweep from top-right to bottom-left like molten light drifting behind monochrome editorial type
-  if (isWin) {
-    blob(W * 0.78, H * 0.24, W * 0.72, H * 0.34, -34, emerald, 0.42);
-    blob(W * 0.56, H * 0.44, W * 0.62, H * 0.26, -38, amber, 0.36);
-    blob(W * 0.26, H * 0.76, W * 0.58, H * 0.32, -32, oxblood, 0.28);
-    blob(W * 0.42, H * 0.60, W * 0.48, H * 0.22, -40, slate, 0.35);
-  } else {
-    blob(W * 0.74, H * 0.28, W * 0.70, H * 0.34, -36, oxblood, 0.46);
-    blob(W * 0.50, H * 0.50, W * 0.56, H * 0.24, -32, amber, 0.24);
-    blob(W * 0.22, H * 0.74, W * 0.54, H * 0.30, -40, slate, 0.44);
-  }
-
-  // Deepen bottom edge so metadata hairlines always read effortlessly
-  const fade = ctx.createLinearGradient(0, H * 0.64, 0, H);
-  fade.addColorStop(0, 'rgba(1,1,1,0)');
-  fade.addColorStop(1, 'rgba(1,1,1,0.68)');
-  ctx.fillStyle = fade;
-  ctx.fillRect(0, H * 0.64, W, H * 0.36);
-
-  // Subtle 35mm monochromatic film grain (kills 8-bit PNG banding)
-  const tile = vcGrainTile();
-  if (tile) {
-    ctx.save();
-    ctx.globalAlpha = 0.045;
-    try { ctx.globalCompositeOperation = 'overlay'; } catch { /* keep source-over */ }
-    const pat = ctx.createPattern(tile, 'repeat');
-    if (pat) { ctx.fillStyle = pat; ctx.fillRect(0, 0, W, H); }
-    ctx.restore();
-  }
-
-  // Strict 0px editorial hairline frame
-  ctx.strokeStyle = 'rgba(255,255,255,0.16)';
-  ctx.lineWidth = Math.max(1, Math.round(W / 720));
-  const inset = Math.round(W * 0.036);
-  ctx.strokeRect(inset, inset, W - inset * 2, H - inset * 2);
-}
-
-/** High-craft matte cotton gallery poster finish (`Studio Print`). */
-function drawStudioPrintBg(ctx, W, H) {
-  ctx.fillStyle = '#f6f5f0';
-  ctx.fillRect(0, 0, W, H);
-  const wash = ctx.createLinearGradient(0, 0, W, H);
-  wash.addColorStop(0, 'rgba(255,255,255,0.55)');
-  wash.addColorStop(1, 'rgba(218,214,205,0.28)');
-  ctx.fillStyle = wash;
-  ctx.fillRect(0, 0, W, H);
-  const tile = vcGrainTile();
-  if (tile) {
-    ctx.save();
-    ctx.globalAlpha = 0.03;
-    try { ctx.globalCompositeOperation = 'multiply'; } catch { /* fallback */ }
-    const pat = ctx.createPattern(tile, 'repeat');
-    if (pat) { ctx.fillStyle = pat; ctx.fillRect(0, 0, W, H); }
-    ctx.restore();
-  }
-  const inset = Math.round(W * 0.036);
-  ctx.strokeStyle = 'rgba(24,24,26,0.18)';
-  ctx.lineWidth = Math.max(1, Math.round(W / 720));
-  ctx.strokeRect(inset, inset, W - inset * 2, H - inset * 2);
-}
-
-/** The inks of the two studio finishes, in the shape the kit's drawings take. */
-function editorialPalette(finish) {
-  return finish === 'monopo'
-    ? { bg: '#0a0a0a', ink: '#f7f7f5', muted: 'rgba(247,247,245,0.62)', line: 'rgba(255,255,255,0.22)', up: '#a0e0ab', down: '#ff8469', even: '#c8c8c4', tile: false }
-    : { bg: '#f3f2ed', ink: '#18181a', muted: 'rgba(24,24,26,0.58)', line: 'rgba(24,24,26,0.18)', up: '#18181a', down: '#a52d25', even: '#77777a', tile: false };
-}
-
-/** Unified editorial card drawer for `Monopo Flow` (dark iridescent ribbon) & `Studio Print` (matte paper). No text
- *  goes under the card's floor (vcFloor): what no longer fits wraps, moves or is left out. */
-function drawEditorialCard(canvas, payload, o) {
-  const W = o.w || canvas.width || 1080;
-  const H = o.h || canvas.height || 1080;
-  // never resize the canvas: that wipes the scale of a 3x export or a GIF frame, and every caller has sized it
-  const ctx = canvas.getContext('2d');
-  const isMono = o.finish === 'monopo';
-  const u = Math.min(W, H) / 100;
-  const pad = Math.round(u * 8.2);
-  const inset = Math.round(W * 0.036); // the hairline frame both grounds draw
-  const floor = vcFloor(W);
-  ctx.vcFloor = floor;
-  const at = (s) => Math.max(floor, Math.round(s));
-  const wide = W / H > 1.4;
-  const _cf = { sans: "'TJ Inter Tight', 'TJ Inter', system-ui, sans-serif", mono: "'TJ Geist Mono', ui-monospace, monospace" };
-  const sans = (w, s) => `${w} ${Math.round(s)}px ${_cf.sans}`;
-  const mono = (w, s) => `${w} ${Math.round(s)}px ${_cf.mono}`;
-  const fit = (txt, maxW, fn, startS, minS = floor) => {
-    let s = Math.max(startS, minS); ctx.font = fn(s);
-    while (s > minS && ctx.measureText(String(txt)).width > maxW) { s = Math.max(minS, s - 3); ctx.font = fn(s); }
-    return s;
-  };
-  const ink = isMono ? '#f7f7f5' : '#18181a';
-  const muted = isMono ? 'rgba(247,247,245,0.62)' : 'rgba(24,24,26,0.58)';
-  const rule = isMono ? 'rgba(255,255,255,0.22)' : 'rgba(24,24,26,0.18)';
-  const isWin = payload.isWin !== false;
-
-  ctx.save();
-  if (isMono) drawMonopoFlowBg(ctx, W, H, { isWin, settings: o.settings });
-  else drawStudioPrintBg(ctx, W, H);
-
-  // Top wide-tracked kicker (left) + date (right) — exact monopo.vn 0.24em uppercase feel
-  ctx.textBaseline = 'alphabetic';
-  ctx.textAlign = 'left';
-  const kSize = at(u * 1.9), head = pad + kSize * 1.1;
-  const markW = drawBrand(ctx, pad, head, Math.round(kSize * 1.25), ink, { theme: brandThemeOf(o) });
-  ctx.font = mono(500, kSize);
-  ctx.fillStyle = muted;
-  const name = String(payload.kicker || '').replace(/^VISION\s*·?\s*/, '').toUpperCase();
-  const date = String(payload.right || '').toUpperCase();
-  const dateW = date ? ctx.measureText(date).width : 0;
-  const kx = pad + markW + kSize * 0.9;
-  // spaced out while it fits beside the date, then closed up; when neither does, the date goes down a line
-  const room = W - pad - kx - (date ? dateW + kSize : 0);
-  let kicker = name ? [`·   ${name.split('').join(' ')}`, `·  ${name}`].find((t) => ctx.measureText(t).width <= room) : '';
-  const dateLow = !!name && !!date && !kicker;
-  if (name && !kicker) kicker = vcClip(ctx, `·  ${name}`, W - pad - kx - (dateLow || !date ? 0 : dateW + kSize));
-  if (kicker) ctx.fillText(kicker, kx, head);
-  if (date && !dateLow) {
-    ctx.textAlign = 'right';
-    ctx.fillText(vcClip(ctx, date, W - pad - kx), W - pad, head);
-    ctx.textAlign = 'left';
-  }
-
-  // Signature pill badge (monopo.vn 90deg #a0e0ab -> #ffac2e -> #a52d25 gradient on dark, clean ink on print)
-  const bh = Math.round(Math.max(u * 4.6, floor * 1.7)), by = Math.max(pad + u * 5.2, head + floor * 0.7);
-  if (dateLow) {
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(vcClip(ctx, date, (W - pad * 2) * 0.55), W - pad, by + bh / 2);
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-  }
-  if (payload.badge) {
-    const around = Math.max(u * 4.4, floor * 1.6);
-    ctx.font = mono(600, at(u * 1.8));
-    const bTxt = vcClip(ctx, String(payload.badge).toUpperCase(), (W - pad * 2) * (dateLow ? 0.45 : 1) - around);
-    const bw = ctx.measureText(bTxt).width + around;
-    const bx = pad;
-    if (isMono) {
-      const pg = ctx.createLinearGradient(bx, by, bx + bw, by);
-      pg.addColorStop(0, '#a0e0ab');
-      pg.addColorStop(0.5, '#ffac2e');
-      pg.addColorStop(1, '#a52d25');
-      ctx.fillStyle = pg;
-      ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 999); ctx.fill();
-      ctx.fillStyle = '#010101';
-    } else {
-      ctx.fillStyle = '#18181a';
-      ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 999); ctx.fill();
-      ctx.fillStyle = '#f6f5f0';
-    }
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(bTxt, bx + bw / 2, by + bh / 2 + 1);
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-  }
-
-  // Hero figure or quote statement
-  const hero = String(payload.hero || '');
-  const sub = String(payload.sub || '');
-  const footY = H - pad;
-  const midTop = Math.max(pad + u * 15.5, by + bh + u * 2);
-  // on a wide card a drawing (price line, bars, calendar) takes the right half; the words and facts keep the left
-  const side = wide && !payload.isQuote && !!payload.middle;
-  const full = W - pad * 2, lw = side ? full * 0.42 : full;
-  const labelSize = at(u * 1.6), valueSize = Math.max(Math.round(u * 3.4), Math.round(floor * 1.15));
-  let facts = (payload.facts || []).slice(0, side ? 2 : 3).map(([k, v]) => [String(tx(k)).toUpperCase(), String(v)]);
-  // under a drawing's column the two facts stand one above the other when half a column is too narrow for them
-  const stacked = side && facts.some(([k, v]) => { ctx.font = mono(400, labelSize); const a = ctx.measureText(k).width; ctx.font = sans(400, valueSize); return Math.max(a, ctx.measureText(v).width) > lw / 2 - floor * 0.6; });
-  const across = stacked ? 1 : Math.max(1, facts.length), rows = facts.length ? Math.ceil(facts.length / across) : 0;
-  const rowH = floor * 1.5 + valueSize * 1.25;
-  const showFoot = !wide || !!o.holder; // a short card gives the footer's line to what is above it
-  const bare = footY - (showFoot ? floor * 1.6 : floor * 0.2); // where the rule stands with no facts under a drawing
-  let fTop = !facts.length && payload.middle ? bare : Math.min(footY - u * 16, footY - Math.max(1, rows) * rowH - (showFoot ? floor * 1.6 : floor * 0.2));
-
-  if (payload.isQuote) {
-    const room = footY - midTop - floor * 4;
-    let size = at(u * 5.4);
-    // a wide card is short: a quote of one or two lines is set larger there, as long as it fits
-    if (wide) for (const k of [8.4, 7]) { ctx.font = sans(300, at(u * k)); if (vcWrap(ctx, hero, W - pad * 2.6, 9).length <= Math.min(3, room / (at(u * k) * 1.26))) { size = at(u * k); break; } }
-    ctx.font = sans(300, size);
-    ctx.fillStyle = ink;
-    // the opening mark hangs left of the words, so every line's first letter starts on one edge
-    const open = hero.startsWith('“') ? '“' : '';
-    const mw = open ? ctx.measureText(open).width : 0;
-    const x = open ? Math.max(pad, Math.ceil(inset + mw + u * 2.4)) : pad;
-    const maxW = W - x - pad;
-    const lh = Math.round(Math.max(u * 6.8, size * 1.26));
-    const fits = Math.max(1, Math.min(7, Math.floor(room / lh)));
-    const lines = vcWrap(ctx, hero.slice(open.length), maxW, fits);
-    if (open && lines.length && !lines[lines.length - 1].endsWith('”')) { // cut short: the quote is still closed
-      const chars = [...lines[lines.length - 1].replace(/…$/, '')];
-      while (chars.length > 1 && ctx.measureText(`${chars.join('').trimEnd()}…”`).width > maxW) chars.pop();
-      lines[lines.length - 1] = `${chars.join('').trimEnd()}…”`;
-    }
-    const startY = Math.max(midTop + size, H * 0.46 - (lines.length * lh) / 2 + lh * 0.7);
-    if (open) ctx.fillText(open, x - mw, startY);
-    lines.forEach((ln, i) => ctx.fillText(ln, x, startY + i * lh));
-    if (sub) {
-      const by2 = at(u * 2.1);
-      ctx.font = mono(400, by2);
-      ctx.fillStyle = muted;
-      ctx.fillText(vcClip(ctx, sub, maxW), x, startY + lines.length * lh + Math.max(u * 3, by2));
-    }
-  } else {
-    const hs = fit(String(payload.heroFit || hero), lw, (s) => sans(300, s), Math.round(u * 17), Math.max(floor, Math.round(u * 6.5)));
-    const heroY = midTop + hs * 0.9;
-    const subSize = at(u * 2.8);
-    ctx.font = sans(400, subSize);
-    const subLines = sub ? vcWrap(ctx, sub, lw, side ? 3 : 2) : [];
-    const subY = heroY + Math.max(u * 5.2, subSize * 1.5);
-    const low = subLines.length ? subY + (subLines.length - 1) * subSize * 1.35 : heroY;
-    const cTop = low + (subLines.length ? u * (payload.middle ? 3 : 4.8) : u * 6), gapBot = u * (wide || payload.middle ? 3 : 5.5);
-    // a drawing keeps its room: the facts give way to it
-    if (!side && payload.middle && fTop - gapBot - cTop < u * 22 && facts.length) { facts = []; fTop = bare; }
-    const cBot = fTop - gapBot;
-    const eq = payload.middle ? [] : payload.equity || [];
-    const below = !side && !!payload.middle && cBot - cTop > u * 14;
-    const curve = eq.length >= 2 && cBot - cTop > u * 10;
-    // with nothing under them, the words stand halfway down to the facts
-    const dy = below || curve ? 0 : Math.max(0, (fTop - low - u * 4) / 2);
-    ctx.font = sans(300, hs);
-    ctx.fillStyle = ink;
-    ctx.fillText(hero, pad - u * 0.5, heroY + dy);
-    ctx.font = sans(400, subSize);
-    ctx.fillStyle = muted;
-    subLines.forEach((ln, i) => ctx.fillText(ln, pad, subY + dy + i * subSize * 1.35));
-    // `middle(ctx, box, { u, micro, pal, tone })`: the same drawing the theme's own card uses (price line, calendar),
-    // in this finish's inks; without one, a plain equity curve with an end dot
-    const pal = editorialPalette(o.finish);
-    const k = { u, micro: floor, pal, tone: pal[isWin ? 'up' : 'down'] };
-    if (side) payload.middle(ctx, { x: pad + full * 0.47, y: midTop, w: full * 0.53, h: footY - midTop }, k);
-    else if (below) payload.middle(ctx, { x: pad, y: cTop, w: full, h: cBot - cTop }, k);
-    if (curve) {
-      const lo = Math.min(...eq), hi = Math.max(...eq), span = hi - lo || 1;
-      const X = (i) => pad + (i / (eq.length - 1)) * (W - pad * 2);
-      const Y = (v) => cBot - ((v - lo) / span) * (cBot - cTop);
-      // Replay: the curve draws itself, the dot at its tip
-      const drawn = easeInOut(Math.max(0, Math.min(1, (o.progress === undefined ? 1 : o.progress) / 0.75)));
-      ctx.save();
-      ctx.save();
-      if (drawn < 1) { ctx.beginPath(); ctx.rect(pad - u, cTop - u, u * 2 + (W - pad * 2) * drawn, cBot - cTop + u * 2); ctx.clip(); }
-      ctx.beginPath();
-      eq.forEach((v, i) => (i ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v))));
-      ctx.strokeStyle = isMono ? (isWin ? '#a0e0ab' : '#ff8469') : '#18181a';
-      ctx.lineWidth = Math.max(2, u * 0.45);
-      ctx.lineJoin = 'round';
-      ctx.lineCap = 'round';
-      ctx.stroke();
-      ctx.restore();
-      const at2 = drawn * (eq.length - 1), i0 = Math.floor(at2), i1 = Math.min(eq.length - 1, i0 + 1);
-      const lx = X(at2), ly = Y(eq[i0] + (eq[i1] - eq[i0]) * (at2 - i0));
-      ctx.beginPath();
-      ctx.arc(lx, ly, Math.max(4, u * 0.9), 0, Math.PI * 2);
-      ctx.fillStyle = isMono ? (isWin ? '#a0e0ab' : '#ff8469') : '#18181a';
-      ctx.fill();
-      ctx.restore();
-    }
-  }
-
-  // Hairline facts footer
-  ctx.fillStyle = rule;
-  ctx.fillRect(pad, fTop, lw, 1.2);
-  const colW = lw / across;
-  facts.forEach(([k, v], i) => {
-    const cx = pad + (i % across) * colW, top = fTop + Math.floor(i / across) * rowH, ly = top + floor * 1.45;
-    ctx.font = mono(400, labelSize);
-    ctx.fillStyle = muted;
-    ctx.fillText(vcClip(ctx, k, colW - floor * 0.5), cx, ly);
-    const vs = fit(v, colW - floor * 0.5, (s) => sans(400, s), valueSize);
-    ctx.font = sans(400, vs);
-    ctx.fillStyle = ink;
-    ctx.fillText(vcClip(ctx, v, colW - floor * 0.5), cx, ly + valueSize * 1.25);
-  });
-
-  // Whisper-quiet footer attribution watermark (makes viewers ask "what journal is that?")
-  if (showFoot) {
-    ctx.font = mono(500, at(u * 1.55));
-    ctx.fillStyle = muted;
-    ctx.textAlign = 'left';
-    const holder = o.holder ? vcClip(ctx, String(o.holder), lw * 0.55) : '';
-    const spare = lw - (holder ? ctx.measureText(holder).width + floor : 0);
-    const journal = tx('Trade journal').toUpperCase(); // the mark itself is at the top
-    const spaced = journal.split('').join(' ');
-    ctx.fillText(vcClip(ctx, ctx.measureText(spaced).width <= spare ? spaced : journal, spare), pad, footY);
-    if (holder) {
-      ctx.textAlign = 'right';
-      ctx.fillText(holder, pad + lw, footY);
-    }
-  }
-  ctx.textAlign = 'left';
-  ctx.restore();
   return true;
 }
 // ---------- Monopo (monopo.vn): Chill Ambient Editorial Journal & Analytics ----------
@@ -47649,4 +47195,4 @@ const PAGES_DISAGREE = [
   ['fundednext-stellar-2step-*', '2 payout.minimumRequest', 20, 'https://help.fundednext.com/en/articles/12673935', 100, 'https://fundednext.com/blog/what-is-fundednext', '2026-12-26'],
 ];
 module.exports = TrueVisionJournalPlugin;
-module.exports.__test = { insightsOf, winRateGap, onceEach, tvDriftTo, tvMove, TV_LEAF_WHY, VOL_FACTS, BELIEF_CHANGES, monoRow, wrappedEndVariant, certPlace, VC_THEME_CARDS, vcLabRuns, vcLabSeed, vcLabStep, vcLabPileSizes, VC_LAB_RUNS, moneyColours, vcCardChoices, tvAnswers, tvAnswersLine, tvPlanPause, tvAnswersMarkdown, tvAnswersMissing, tvAnswerTag, tvDayOver, tvLeafWrong, tvPlanWrong, tvBriefPage, ANSWER_LINES, ANSWER_MISSING, ANSWER_ASKS, renderFlowPlan, renderFlow, liquidAvatarButton, tvDayLabel, tvCloseAt, tvHmLess, tvWhole, tvTriggerRead, tvTriggerFacts, tvTriggerChanges, TRIG_SAYS, TRIG_HOW, tvPrintRead, tvPrintFacts, tvPrintChanges, PRINT_SAYS, PRINT_HOW, ofPrintGrid, ofImbalance, renderFootprint, tvTriggerPage, tvPrintPage, ofInRth, tvDone, tvVolPage, tvNewsCard, tvVolRead, tvVolFacts, tvVolChanges, VOL_SAYS, VOL_HOW, tvBeliefRead, tvBeliefFacts, tvBeliefChanges, BELIEF_SAYS, tvNewsRead, tvNewsFacts, tvNewsChanges, NEWS_READS, tvNyClock, tvUnits, tvHedgeRead, tvHedgeFacts, tvHedgeChanges, tvCloseRead, tvCloseFacts, tvCloseChanges, tvForceRead, tvForceFacts, tvForceChanges, tvLevelsRead, tvLevelsFacts, tvLevelsChanges, tvLevelsCut, tvCheckLean, HEDGE_SAYS, HEDGE_HOW, CLOSE_SAYS, FORCE_SAYS, FORCE_HOW, LEVELS_SAYS, TV_RUNG_NOTES, tvMoneyRead, tvMoneyFacts, tvMoneyChanges, tvMoneyBeside, MONEY_SAYS, MONEY_ONLY, MONEY_JUMPED, MONEY_HOW, tlFlips, tlVerdict, firstViewShift, newsBackfill, newsNoise, NEWS_CHECK, TV_MODES, SHAPES, shapeOf, applyShape, waThin, VC_DRESS, vcPalette, vcHeroCard, WRAPPED_FACES, lqGroupSettings, drawBrand, brandThemeOf, NAV_MENU_THEMES, NAV_MENU_SCREENS, navMenuItems, cursorTaskList, lessonBody, labPhoneSide, dockTabAt, ofTradeSymbol, ofEntryRead, ofSum, ofBig, ofProfileRows, ofRowTicks, ofLevels, ofError, ofNow, tvAtasOn, ofSessionKind, ofPrevDay, ofBands, ofBandPath, ofAtr, ofValue, ofFootRows, ofNaked, ofStructure, ofPaid, ofPaidText, ofDiverge, ofBreak, ofOpenRange, ofDays, ofOverlap, ofTape, ofPiles, fpZones, fpPlan, fpKeyZones, fpMarkdown, FP_SET, readNewsFeed, newsScore, mergeNews, newsBook, tvDrift, tvSurfaceGrid, tvSurfaceRead, tvRungNote, SETUP_GUIDE, homeScope, WRAPPED_ART, WRAPPED_ART_PALETTES, wrappedArtPalette, drawWrappedArt, rulerTicks, vcMarkSpread, vcLevelLines, vcPictureAt, vcPeriodChart, vcPriceSpan, vcShown, vcLevels, vcTradeFacts, vcBars, WRAPPED_POSTER_PALETTES, WrappedShareModal, wrappedMonths, wrappedMonthLabel, wrappedPrevMonth, wrappedLatestMonth, wrappedSeenMonth, wrappedLook, wrappedSeed, wrappedHash, WRAPPED_VARIANTS, wrappedArchetype, wrappedStory, wrappedAchievements, drawWrappedShareCard, openVisionWrapped, vcVideoCropRect, vcVideoClipRange, VideoCropModal, gateQuestionsOf, tradeGateConfig, TradeGateModal, mergeTrueJournalSettings, trueJournalBackup, trueJournalNewTrades, ImportTrueJournalModal, vcPriceLine, vcDirectPriceLine, vcSpark, recordCanvasVideo, tradeShareText, copyVisionTradeCard, TradeShareSuggest, shareTradeNow, PackageModal, typeStyleOf, TYPE_NAMES, introPlan, introStyleOf, introThemeOf, introCounts, INTRO_STYLES, WRAPPED_FIELDS, labTrades, labWhole, wrappedFrame, wrappedPath, wrappedTrades, wrappedSeenKey, wrappedToday, labRecentDays, labWeekStart, labMigrate, labTuck, labSessionChip, labWeekend, navScreenNow, labPull, labCurtainFrom, labCurtainName, labCurtainCase, labCurtainLanded, labCurtainGoing, labSlide, labUnderFrom, labRollPlan, iconTipsOnly, moveBar, planDeal, planPrice, photoAccent, wallTopTooBright, payoutProgress, payoutNeedText, tvLadder, tvLadderSpotIndex, readExport, parseCsvRows: parseDelimited, bodyClass, bodyAttr, bodyVar, calmLater, lqRollUp, syncWallTone, vcReviewFacts, englishOf, visionHudItems, refreshVisionHud, pnlClass, lqTone, MONEY_FX, importDefaultAccount, platformChoices, avgWinR, TradeCardModal, drawVisionTradeCard, drawVisionPeriodCard, drawVisionQuoteCard, vcGlass, quoteCardLines, QuoteCardModal, drawVisionMonthCard, drawVisionProfileCard, drawVisionReviewCard, vcProfileFacts, ShareStatsModal, vcPeriodExtra, PeriodCardModal, periodFacts, rulesKeptStats, vcOutcome, vcFonts, VC_SIZES, tradeChart, gateNext, renderSessionTab, sampleTrades, lastWeekdays, isoDay, challengeStatus, sampleActive, startSample, exitSample, SAMPLE_ACCOUNT, paletteActions, VisionPalette, rulesDayLevels, cleanByHour, mistakeHeat, timelineCard, sessionTimeline, weeklyStatement, rulesStreak, VisionSetup, sessionLogOf, addSessionLog, sessionLogMarkdown, RULE_GROUPS, setupRules, tradeRules, startItems, sessionPhase, sessionNow, sessionClock, tradeGate, mistakeTally, GATE_QUESTIONS, metalPaint, markdownTableRows, pastedRows, mergeKind, rollPlan, withCents, tvError, tvPlanLine, nyMoment, priceAt, tvPlanData, tvPlanMarkdown, TV_FUTURES, nearestTvLevel, tvTradeMark, TV_NEAR, tvOnFuture, tvDaySummary, tvBookLine, TV_BOOK_LEVELS, tvOptLevels, tvOptDeep, tvSnapExposure, tvAtasExposure, tvExposureRows, tvReplayFrame, tvMoney, tvOptNoteMarkdown, tvBrief, tvBriefMarkdown, tvConfluence, tvReadSnapshot, tvReadOutcome, tvReadChanges, tvSinceOpen, tvLeaf, tvVolPoint, tvTermShape, tvBriefName, tvLabelSpread, tvGaugeFrac, tvPx, TV_MULT, TrueVisionView, metalLook, METAL_PRESETS, gmtLabel, zoneLabel, nextZoneChange, monthCardData, MonthCardModal, databentoSymbol, parseDatabento, chartWindow, scopeLabel, setBreached: (f) => { breachedAccountsNow = f; }, passCertificates, chartProgress, yahooSymbol, chartPlan, parseYahooChart, chartMarks, beatReader, bassPresence, fitValue, beatClock, accountTrades, byTime, DashboardView, JournalView, AccountsView, fieldAfter, studyMinutesByDay, beatColorFrom, stopBeat, BEAT, PERIODS, isCounted, TRADE_KINDS, demoAccountsOf, setDemo: (f) => { demoAccountsNow = f; }, renderLiquidTradeOverview, TICK_SIZES, shareRange, breakerTrip, railChecklist, sessionChecklist, sortJournal, savedFilterName, quickKey, partialExitGroups, mergePartialExits, combinePartialExits, parseExitLines, stepsFromTree, OWN_REVIEW_TREES, withAccountMoved, groupOf, stageChain, stageLabel, AdvanceStageModal, clipSeconds, CLIP_LENGTHS, isInstagramShare, instagramPost, glanceOf, countdown, drawdownBoard, dangerLevel, GlanceView, GLANCE_VIEW_TYPE, soundCloudWidget, SC_ORIGIN, isCollectionLink_: isCollectionLink, songQueries, payoutMilestones, PAYOUT_MILESTONES, isCollectionLink, parseLrc, lyricIndex, lyricLook, musicMoreMenu, musicPanelMode, plainLyricLines, lyricsArePlain, soundcloudEmbed, drawCertificate, drawMilestoneCard, certificateData, certContent, mileContent, mileTheme, certLook, certFactRows, CERT_PAINTERS, MILE_PAINTERS, CertificateModal, MilestoneModal, ACH_STYLES, nySession, nySessionText, dayState, journalStreak, weekDays, smoothly, withPill, tickPrice, priceDigits, priceLine, plannedRR, moveUnit, shownPrice, legText, sizeText, rLabel, specLine, accountTone, untilText, firmMarket, TIME_ZONES, zoneOffsetMinutes, convertWallTime, shiftTradeZone, durationLabel, WEEKDAYS, keyboardCover, TRADE_GRADES, TRADE_FEELINGS, TRADE_SESSIONS, tradeSession, localTimeAt, studyWeek, studyQuote, STUDY_QUOTES, money, accentTitle, planName, firmPlans, firmSummary, fundedStep, fundedPaths, firstPayoutBalance, pricePaths, priceText, CERT_W, CERT_H, CertificatesModal, certTitle, SidebarView, matchesQuery, searchableBody, DayReviewModal, dayOwnerOf, daySlug, dayNotesDir, contrastRatio, readableTone, themeIdOrFallback, registerCustomThemes, cleanCustomTheme, REMOVED_THEMES, sheetPaints, CUSTOM_PREFIX, THEMES, THEME_MODES, colorModeOf, resolveColorScheme, effectiveTheme, obsidianScheme, themeOf, themeScheme, styleValues, StyleModal, formNumber, withThousands, formatAmountInput, PRESET_TAGS, presetTags, uniqueTags, cents, challengeTracker, accountFirm, roiText, COST_KINDS, dayTimeframes, tfSlug, shotKey, isVideoUrl, ytArgs, toolPath, windowsToolPath, renderSize, ffmpegArgs, isH265, h264Args, imageUrlOf, shotTable, predictionBody, happenedBody, happenedText, DAY_TIMEFRAMES, withSection, daySections, dayNoteMarkdown, DAY_QUESTIONS, payoutCheck, payoutPolicyOf, payoutRuleLines, isFundedAccount, PROP_FIRMS_REF: () => PROP_FIRMS, parseEntryLeg, exitMoment, pyramidGroups, mergePyramid, combinePyramids, withNotesAdded, importPlatform, GifEncoder, countProgress, tiktokAddress, tradeToMarkdown, tradeFromFrontmatter, computeStats, edgeStats, netPnl, rMultiple, withReviewSection, tradeFileName, parseGroups, filterScope, filterPeriod, periodLabel, withChartSection, withAccountInGroup, dailyResults, monthGrid, shiftMonth, simulate, parseOutline, outlineToMarkdown, reviewTree, LOSS_REVIEW, zipFiles, unzipFiles, crc32, filterExportPeriod, linkTargets, fileSize, parseCsv, contractRoot, parseStamp, readableOn, PAIRS, viText, VI, VI_IN, txIn, practicalRules, inactivityWarnFrom, rulesSummary, nextStepOf, ruleMeaning, FIRM_PRACTICAL, ruleLines_: ruleLines, AddAccountModal, processStats, tradeWarnings, readCalendar, calendarDays, FF_CALENDAR_URL, NewTradeModal, filterJournal, emptyJournalFilter, journalFilterCount, consistencyPlan, consistencyAdvice, hoverCard, consistencyCalc, ruleLines, setLang: (l) => { LANG = l; }, tx, dailySeries, durationBuckets, stampMs, isoWeek, parseRange, periodBounds, reportTrades, noteSections, rewardRisk, shortDuration, INSTRUMENTS, instrumentValue, computedPnl, accountBalance, accountStatus, passedBreachWarning, ruleHints, accountKind, dayStreak, weekStreak, activityGrid, PROP_FIRMS, catalogChallenge, rulesFromStep, firmPlatforms, liquidFrameOn, edgeShown, navScreens, journalHaystack, tradeCleanScore, studyMinutesText, studyNoteFacts, studyOutline, studyLessonLabel, studyIsIntro, studyXp, studyLevel, STUDY_TITLES, homeScore, cumulativeByDay, weekPnl, groupStats, underwaterCurve, monthWeeks, gateStale, GATE_MINUTES, visionScreens, vcDayOutcome, vcMonthFacts, vcClearSpot, lqFillRows, sweepBody, repairApexLegacyLock, dailyLimitFor, extraRuleLines, maxContractsFor, ChallengeRulesModal, removedTheme, settleSavedThemes, achStyleOf, achPalette, REMOVED_LIGHT_MT };
+module.exports.__test = { insightsOf, winRateGap, onceEach, tvDriftTo, tvMove, TV_LEAF_WHY, VOL_FACTS, BELIEF_CHANGES, monoRow, wrappedEndVariant, certPlace, VC_THEME_CARDS, vcLabRuns, vcLabSeed, vcLabStep, vcLabPileSizes, VC_LAB_RUNS, moneyColours, vcCardChoices, vcLook, tvAnswers, tvAnswersLine, tvPlanPause, tvAnswersMarkdown, tvAnswersMissing, tvAnswerTag, tvDayOver, tvLeafWrong, tvPlanWrong, tvBriefPage, ANSWER_LINES, ANSWER_MISSING, ANSWER_ASKS, renderFlowPlan, renderFlow, liquidAvatarButton, tvDayLabel, tvCloseAt, tvHmLess, tvWhole, tvTriggerRead, tvTriggerFacts, tvTriggerChanges, TRIG_SAYS, TRIG_HOW, tvPrintRead, tvPrintFacts, tvPrintChanges, PRINT_SAYS, PRINT_HOW, ofPrintGrid, ofImbalance, renderFootprint, tvTriggerPage, tvPrintPage, ofInRth, tvDone, tvVolPage, tvNewsCard, tvVolRead, tvVolFacts, tvVolChanges, VOL_SAYS, VOL_HOW, tvBeliefRead, tvBeliefFacts, tvBeliefChanges, BELIEF_SAYS, tvNewsRead, tvNewsFacts, tvNewsChanges, NEWS_READS, tvNyClock, tvUnits, tvHedgeRead, tvHedgeFacts, tvHedgeChanges, tvCloseRead, tvCloseFacts, tvCloseChanges, tvForceRead, tvForceFacts, tvForceChanges, tvLevelsRead, tvLevelsFacts, tvLevelsChanges, tvLevelsCut, tvCheckLean, HEDGE_SAYS, HEDGE_HOW, CLOSE_SAYS, FORCE_SAYS, FORCE_HOW, LEVELS_SAYS, TV_RUNG_NOTES, tvMoneyRead, tvMoneyFacts, tvMoneyChanges, tvMoneyBeside, MONEY_SAYS, MONEY_ONLY, MONEY_JUMPED, MONEY_HOW, tlFlips, tlVerdict, firstViewShift, newsBackfill, newsNoise, NEWS_CHECK, TV_MODES, SHAPES, shapeOf, applyShape, waThin, VC_DRESS, vcPalette, vcHeroCard, WRAPPED_FACES, lqGroupSettings, drawBrand, brandThemeOf, NAV_MENU_THEMES, NAV_MENU_SCREENS, navMenuItems, cursorTaskList, lessonBody, labPhoneSide, dockTabAt, ofTradeSymbol, ofEntryRead, ofSum, ofBig, ofProfileRows, ofRowTicks, ofLevels, ofError, ofNow, tvAtasOn, ofSessionKind, ofPrevDay, ofBands, ofBandPath, ofAtr, ofValue, ofFootRows, ofNaked, ofStructure, ofPaid, ofPaidText, ofDiverge, ofBreak, ofOpenRange, ofDays, ofOverlap, ofTape, ofPiles, fpZones, fpPlan, fpKeyZones, fpMarkdown, FP_SET, readNewsFeed, newsScore, mergeNews, newsBook, tvDrift, tvSurfaceGrid, tvSurfaceRead, tvRungNote, SETUP_GUIDE, homeScope, WRAPPED_ART, WRAPPED_ART_PALETTES, wrappedArtPalette, drawWrappedArt, rulerTicks, vcMarkSpread, vcLevelLines, vcPictureAt, vcPeriodChart, vcPriceSpan, vcShown, vcLevels, vcTradeFacts, vcBars, WRAPPED_POSTER_PALETTES, WrappedShareModal, wrappedMonths, wrappedMonthLabel, wrappedPrevMonth, wrappedLatestMonth, wrappedSeenMonth, wrappedLook, wrappedSeed, wrappedHash, WRAPPED_VARIANTS, wrappedArchetype, wrappedStory, wrappedAchievements, drawWrappedShareCard, openVisionWrapped, vcVideoCropRect, vcVideoClipRange, VideoCropModal, gateQuestionsOf, tradeGateConfig, TradeGateModal, mergeTrueJournalSettings, trueJournalBackup, trueJournalNewTrades, ImportTrueJournalModal, vcPriceLine, vcDirectPriceLine, vcSpark, recordCanvasVideo, tradeShareText, copyVisionTradeCard, TradeShareSuggest, shareTradeNow, PackageModal, typeStyleOf, TYPE_NAMES, introPlan, introStyleOf, introThemeOf, introCounts, INTRO_STYLES, WRAPPED_FIELDS, labTrades, labWhole, wrappedFrame, wrappedPath, wrappedTrades, wrappedSeenKey, wrappedToday, labRecentDays, labWeekStart, labMigrate, labTuck, labSessionChip, labWeekend, navScreenNow, labPull, labCurtainFrom, labCurtainName, labCurtainCase, labCurtainLanded, labCurtainGoing, labSlide, labUnderFrom, labRollPlan, iconTipsOnly, moveBar, planDeal, planPrice, photoAccent, wallTopTooBright, payoutProgress, payoutNeedText, tvLadder, tvLadderSpotIndex, readExport, parseCsvRows: parseDelimited, bodyClass, bodyAttr, bodyVar, calmLater, lqRollUp, syncWallTone, vcReviewFacts, englishOf, visionHudItems, refreshVisionHud, pnlClass, lqTone, MONEY_FX, importDefaultAccount, platformChoices, avgWinR, TradeCardModal, drawVisionTradeCard, drawVisionPeriodCard, drawVisionQuoteCard, vcGlass, quoteCardLines, QuoteCardModal, drawVisionMonthCard, drawVisionProfileCard, drawVisionReviewCard, vcProfileFacts, ShareStatsModal, vcPeriodExtra, PeriodCardModal, periodFacts, rulesKeptStats, vcOutcome, vcFonts, VC_SIZES, tradeChart, gateNext, renderSessionTab, sampleTrades, lastWeekdays, isoDay, challengeStatus, sampleActive, startSample, exitSample, SAMPLE_ACCOUNT, paletteActions, VisionPalette, rulesDayLevels, cleanByHour, mistakeHeat, timelineCard, sessionTimeline, weeklyStatement, rulesStreak, VisionSetup, sessionLogOf, addSessionLog, sessionLogMarkdown, RULE_GROUPS, setupRules, tradeRules, startItems, sessionPhase, sessionNow, sessionClock, tradeGate, mistakeTally, GATE_QUESTIONS, metalPaint, markdownTableRows, pastedRows, mergeKind, rollPlan, withCents, tvError, tvPlanLine, nyMoment, priceAt, tvPlanData, tvPlanMarkdown, TV_FUTURES, nearestTvLevel, tvTradeMark, TV_NEAR, tvOnFuture, tvDaySummary, tvBookLine, TV_BOOK_LEVELS, tvOptLevels, tvOptDeep, tvSnapExposure, tvAtasExposure, tvExposureRows, tvReplayFrame, tvMoney, tvOptNoteMarkdown, tvBrief, tvBriefMarkdown, tvConfluence, tvReadSnapshot, tvReadOutcome, tvReadChanges, tvSinceOpen, tvLeaf, tvVolPoint, tvTermShape, tvBriefName, tvLabelSpread, tvGaugeFrac, tvPx, TV_MULT, TrueVisionView, metalLook, METAL_PRESETS, gmtLabel, zoneLabel, nextZoneChange, monthCardData, MonthCardModal, databentoSymbol, parseDatabento, chartWindow, scopeLabel, setBreached: (f) => { breachedAccountsNow = f; }, passCertificates, chartProgress, yahooSymbol, chartPlan, parseYahooChart, chartMarks, beatReader, bassPresence, fitValue, beatClock, accountTrades, byTime, DashboardView, JournalView, AccountsView, fieldAfter, studyMinutesByDay, beatColorFrom, stopBeat, BEAT, PERIODS, isCounted, TRADE_KINDS, demoAccountsOf, setDemo: (f) => { demoAccountsNow = f; }, renderLiquidTradeOverview, TICK_SIZES, shareRange, breakerTrip, railChecklist, sessionChecklist, sortJournal, savedFilterName, quickKey, partialExitGroups, mergePartialExits, combinePartialExits, parseExitLines, stepsFromTree, OWN_REVIEW_TREES, withAccountMoved, groupOf, stageChain, stageLabel, AdvanceStageModal, clipSeconds, CLIP_LENGTHS, isInstagramShare, instagramPost, glanceOf, countdown, drawdownBoard, dangerLevel, GlanceView, GLANCE_VIEW_TYPE, soundCloudWidget, SC_ORIGIN, isCollectionLink_: isCollectionLink, songQueries, payoutMilestones, PAYOUT_MILESTONES, isCollectionLink, parseLrc, lyricIndex, lyricLook, musicMoreMenu, musicPanelMode, plainLyricLines, lyricsArePlain, soundcloudEmbed, drawCertificate, drawMilestoneCard, certificateData, certContent, mileContent, mileTheme, certLook, certFactRows, CERT_PAINTERS, MILE_PAINTERS, CertificateModal, MilestoneModal, ACH_STYLES, nySession, nySessionText, dayState, journalStreak, weekDays, smoothly, withPill, tickPrice, priceDigits, priceLine, plannedRR, moveUnit, shownPrice, legText, sizeText, rLabel, specLine, accountTone, untilText, firmMarket, TIME_ZONES, zoneOffsetMinutes, convertWallTime, shiftTradeZone, durationLabel, WEEKDAYS, keyboardCover, TRADE_GRADES, TRADE_FEELINGS, TRADE_SESSIONS, tradeSession, localTimeAt, studyWeek, studyQuote, STUDY_QUOTES, money, accentTitle, planName, firmPlans, firmSummary, fundedStep, fundedPaths, firstPayoutBalance, pricePaths, priceText, CERT_W, CERT_H, CertificatesModal, certTitle, SidebarView, matchesQuery, searchableBody, DayReviewModal, dayOwnerOf, daySlug, dayNotesDir, contrastRatio, readableTone, themeIdOrFallback, registerCustomThemes, cleanCustomTheme, REMOVED_THEMES, sheetPaints, CUSTOM_PREFIX, THEMES, THEME_MODES, colorModeOf, resolveColorScheme, effectiveTheme, obsidianScheme, themeOf, themeScheme, styleValues, StyleModal, formNumber, withThousands, formatAmountInput, PRESET_TAGS, presetTags, uniqueTags, cents, challengeTracker, accountFirm, roiText, COST_KINDS, dayTimeframes, tfSlug, shotKey, isVideoUrl, ytArgs, toolPath, windowsToolPath, renderSize, ffmpegArgs, isH265, h264Args, imageUrlOf, shotTable, predictionBody, happenedBody, happenedText, DAY_TIMEFRAMES, withSection, daySections, dayNoteMarkdown, DAY_QUESTIONS, payoutCheck, payoutPolicyOf, payoutRuleLines, isFundedAccount, PROP_FIRMS_REF: () => PROP_FIRMS, parseEntryLeg, exitMoment, pyramidGroups, mergePyramid, combinePyramids, withNotesAdded, importPlatform, GifEncoder, countProgress, tiktokAddress, tradeToMarkdown, tradeFromFrontmatter, computeStats, edgeStats, netPnl, rMultiple, withReviewSection, tradeFileName, parseGroups, filterScope, filterPeriod, periodLabel, withChartSection, withAccountInGroup, dailyResults, monthGrid, shiftMonth, simulate, parseOutline, outlineToMarkdown, reviewTree, LOSS_REVIEW, zipFiles, unzipFiles, crc32, filterExportPeriod, linkTargets, fileSize, parseCsv, contractRoot, parseStamp, readableOn, PAIRS, viText, VI, VI_IN, txIn, practicalRules, inactivityWarnFrom, rulesSummary, nextStepOf, ruleMeaning, FIRM_PRACTICAL, ruleLines_: ruleLines, AddAccountModal, processStats, tradeWarnings, readCalendar, calendarDays, FF_CALENDAR_URL, NewTradeModal, filterJournal, emptyJournalFilter, journalFilterCount, consistencyPlan, consistencyAdvice, hoverCard, consistencyCalc, ruleLines, setLang: (l) => { LANG = l; }, tx, dailySeries, durationBuckets, stampMs, isoWeek, parseRange, periodBounds, reportTrades, noteSections, rewardRisk, shortDuration, INSTRUMENTS, instrumentValue, computedPnl, accountBalance, accountStatus, passedBreachWarning, ruleHints, accountKind, dayStreak, weekStreak, activityGrid, PROP_FIRMS, catalogChallenge, rulesFromStep, firmPlatforms, liquidFrameOn, edgeShown, navScreens, journalHaystack, tradeCleanScore, studyMinutesText, studyNoteFacts, studyOutline, studyLessonLabel, studyIsIntro, studyXp, studyLevel, STUDY_TITLES, homeScore, cumulativeByDay, weekPnl, groupStats, underwaterCurve, monthWeeks, gateStale, GATE_MINUTES, visionScreens, vcDayOutcome, vcMonthFacts, vcClearSpot, lqFillRows, sweepBody, repairApexLegacyLock, dailyLimitFor, extraRuleLines, maxContractsFor, ChallengeRulesModal, removedTheme, settleSavedThemes, achStyleOf, achPalette, REMOVED_LIGHT_MT };

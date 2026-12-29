@@ -5670,7 +5670,6 @@ body[data-tvj-look='liquid'] :is(.tvj-vc-stage-pill, .tvj-vc-sound-btn):hover { 
 .tvj-vc-row:last-child { border-bottom: 0; }
 .tvj-vc-row .tvj-tf-label { min-width: 0; font-family: var(--vk-mono, var(--tvj-mono)); font-size: 10.5px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--vk-muted, var(--tvj-muted)); }
 .tvj-vc-modal .vk-vc-seg button,
-.tvj-vc-modal .vk-vc-seg button[data-v='monopo'] { text-transform: none !important; }
 .tvj-vc-modal .vk-tab:focus-visible,
 .tvj-vc-modal .vk-tabs button:focus-visible { outline: none !important; box-shadow: none !important; }
 body[data-tvj-look='liquid'] .tvj-lq-an-stat .tvj-lq-home-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
